@@ -105,20 +105,69 @@ else
   echo "  Traefik API 127.0.0.1:8090 unreachable — restart traefik after updating traefik.yml"
 fi
 
+echo "==> ACME certs covering ${DOMAIN}"
+ACME_JSON=/var/lib/traefik/acme.json
+python3 - "$ACME_JSON" "$DOMAIN" <<'PY' || true
+import json, sys
+from pathlib import Path
+path, domain = Path(sys.argv[1]), sys.argv[2]
+www = "www." + domain
+if not path.exists():
+    print(f"  missing {path}")
+    raise SystemExit(0)
+data = json.loads(path.read_text() or "{}")
+found = []
+for resolver, blob in (data or {}).items():
+    if not isinstance(blob, dict):
+        continue
+    for cert in blob.get("Certificates") or []:
+        dom = cert.get("domain") or {}
+        main = dom.get("main") or ""
+        sans = dom.get("sans") or []
+        names = [main, *sans]
+        if domain in names or www in names:
+            found.append((resolver, main, sans))
+if found:
+    for resolver, main, sans in found:
+        print(f"  ok resolver={resolver} main={main} sans={sans}")
+else:
+    print(f"  MISSING — no certificate for {domain} / {www} in acme.json")
+    print("  With sniStrict=true Traefik rejects HTTPS until ACME succeeds.")
+    print("  Check: dig +short A", domain, "; journalctl -u traefik -n 80 --no-pager | grep -i acme")
+PY
+
+echo "==> DNS"
+dig +short A "$DOMAIN" 2>/dev/null | head -5 || true
+dig +short AAAA "$DOMAIN" 2>/dev/null | head -3 || true
+dig +short CNAME "www.$DOMAIN" 2>/dev/null | head -3 || true
+
 echo "==> Via Traefik"
 # Prefer openssl s_client SNI check so "unrecognized_name" is obvious
 echo | openssl s_client -connect 127.0.0.1:443 -servername "${DOMAIN}" 2>&1 | \
   grep -E 'subject=|issuer=|error|Verification|unrecognized' | head -8 || true
-curl -ksS --connect-timeout 5 --max-time 20 \
+HTTP_CODE="$(curl -ksS --connect-timeout 5 --max-time 20 \
   --resolve "${DOMAIN}:443:127.0.0.1" \
-  -w "\napex HTTP=%{http_code}\n" \
-  "https://${DOMAIN}/" | head -8 || true
-curl -ksS --connect-timeout 5 --max-time 20 \
+  -o /tmp/gate-site-apex.body -w "%{http_code}" \
+  "https://${DOMAIN}/" || true)"
+echo "apex HTTP=${HTTP_CODE}"
+head -8 /tmp/gate-site-apex.body 2>/dev/null || true
+HTTP_WWW="$(curl -ksS --connect-timeout 5 --max-time 20 \
   --resolve "www.${DOMAIN}:443:127.0.0.1" \
-  -w "\nwww HTTP=%{http_code}\n" \
-  "https://www.${DOMAIN}/" | head -8 || true
+  -o /tmp/gate-site-www.body -w "%{http_code}" \
+  "https://www.${DOMAIN}/" || true)"
+echo "www HTTP=${HTTP_WWW}"
+head -8 /tmp/gate-site-www.body 2>/dev/null || true
+
+if [[ "${HTTP_CODE}" != "200" && "${HTTP_CODE}" != "301" && "${HTTP_CODE}" != "302" ]]; then
+  echo
+  echo "HTTPS for apex is not ready yet (often: no LE cert → sniStrict closes the handshake)."
+  echo "Fix DNS for ${DOMAIN} to this Gate, then:"
+  echo "  journalctl -u traefik -n 100 --no-pager | grep -iE 'acme|${DOMAIN}|error'"
+  echo "  systemctl restart traefik   # retries ACME"
+  echo "Until the cert exists, open http://127.0.0.1:8100/ on the CT to see the HTML page."
+fi
 
 echo
 echo "GUI: Services → site (system / fixed apex+www)"
 echo "Public: https://${DOMAIN}/  and  https://www.${DOMAIN}/"
-echo "DNS: apex A/AAAA + www CNAME to the gate."
+echo "DNS: apex A/AAAA + www CNAME to the gate (required for LE HTTP-01)."
