@@ -65,32 +65,84 @@ chown root:root "$ACME" 2>/dev/null || true
 systemctl start traefik
 sleep 2
 
-echo "== trigger production issuance (SNI to this CT) =="
-for host in "gate.${DOMAIN}" "whoami.${DOMAIN}" "pve.${DOMAIN}" "${DOMAIN}" "www.${DOMAIN}"; do
-  code="$(curl -ksS --connect-timeout 5 --max-time 30 \
-    --resolve "${host}:443:127.0.0.1" \
-    -o /dev/null -w "%{http_code}" \
-    "https://${host}/" || true)"
-  echo "  ${host} → HTTP ${code}"
+echo "== Traefik up + routers =="
+systemctl is-active traefik
+curl -fsS --connect-timeout 2 http://127.0.0.1:8090/api/http/routers \
+  | python3 -c "import json,sys; d=json.load(sys.stdin); print('  routers', len(d));
+[print(' ', r.get('name'), r.get('status')) for r in d if str(r.get('name','')).startswith(('gate@','site@','www@','pve@','whoami@'))]" \
+  || echo "  WARN: Traefik API 8090 unreachable"
+
+echo "== wait for ACME (HTTP-01 on :80; HTTPS fails until certs exist) =="
+HOSTS=("gate.${DOMAIN}" "whoami.${DOMAIN}" "${DOMAIN}" "www.${DOMAIN}" "pve.${DOMAIN}")
+for round in 1 2 3 4 5 6 7 8 9 10; do
+  for host in "${HOSTS[@]}"; do
+    curl -ksS --connect-timeout 3 --max-time 15 \
+      --resolve "${host}:443:127.0.0.1" \
+      -o /dev/null "https://${host}/" 2>/dev/null || true
+  done
+  count="$(python3 - "$ACME" <<'PY'
+import json,sys
+from pathlib import Path
+p=Path(sys.argv[1])
+try:
+  data=json.loads(p.read_text() or "{}")
+except Exception:
+  print(0); raise SystemExit
+n=0
+for blob in (data or {}).values():
+  if isinstance(blob, dict):
+    n += len(blob.get("Certificates") or [])
+print(n)
+PY
+)"
+  echo "  round ${round}/10 — certs in acme.json: ${count}"
+  if [[ "${count}" -ge 1 ]]; then
+    break
+  fi
+  sleep 6
 done
 
-sleep 3
-echo "== certificates now in acme.json =="
+echo "== certificates in acme.json =="
 python3 - "$ACME" <<'PY' || true
 import json, sys
 from pathlib import Path
 p = Path(sys.argv[1])
 data = json.loads(p.read_text() or "{}")
+found = False
 for res, blob in (data or {}).items():
     if not isinstance(blob, dict):
         continue
     for c in blob.get("Certificates") or []:
+        found = True
         d = c.get("domain") or {}
         print(f"  {res}: main={d.get('main')} sans={d.get('sans')}")
+if not found:
+    print("  (none yet)")
 PY
 
+echo "== recent ACME / TLS errors =="
+journalctl -u traefik -n 120 --no-pager | grep -iE 'acme|certificate|error|unable' | tail -30 || true
+
+echo "== local :80 check (ACME needs this reachable from the internet) =="
+ss -lntp | grep -E ':80 |:443 ' || netstat -lntp 2>/dev/null | grep -E ':80 |:443 ' || true
+curl -sS -o /dev/null -w "  http://127.0.0.1/ → %{http_code}\n" --connect-timeout 3 http://127.0.0.1/ || true
+
 echo
-echo "Done. Traefik will auto-renew before expiry (managed via acme.json)."
-echo "In Gate → Settings: uncheck “Use Let’s Encrypt staging CA” if still checked."
-echo "Browser: hard-refresh https://${DOMAIN}/ and https://gate.${DOMAIN}/"
-echo "Logs: journalctl -u traefik -n 80 --no-pager | grep -iE 'acme|error|${DOMAIN}'"
+if python3 - "$ACME" <<'PY'
+import json,sys
+from pathlib import Path
+data=json.loads(Path(sys.argv[1]).read_text() or "{}")
+n=sum(len(b.get("Certificates") or []) for b in data.values() if isinstance(b, dict))
+raise SystemExit(0 if n else 1)
+PY
+then
+  echo "OK — production certs present. Traefik auto-renews via acme.json."
+  echo "Uncheck staging in Gate → Settings if still checked."
+  echo "Hard-refresh https://${DOMAIN}/ and https://gate.${DOMAIN}/"
+else
+  echo "FAILED — no production certs yet. Common causes:"
+  echo "  1) Port 80 not reachable from the internet (HTTP-01)"
+  echo "  2) Cloudflare orange-cloud blocking ACME — greycloud gate/apex/www while issuing"
+  echo "  3) Host rules still example.com — bash /opt/gate/scripts/repair-hosts-after-reset.sh"
+  echo "  4) journalctl -u traefik -n 100 --no-pager | grep -i acme"
+fi
