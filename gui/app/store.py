@@ -966,10 +966,13 @@ def _rewrite_all_hosts(old_domain: str, new_domain: str) -> None:
         paths.extend(p for p in APPS_DIR.glob("*.yml") if not p.name.startswith("_"))
     if PVE_YML.exists():
         paths.append(PVE_YML)
-    if SITE_YML.exists():
-        paths.append(SITE_YML)
     for path in paths:
         _rewrite_host_in_file(path, old_domain, new_domain)
+    # Rebuild site.yml so www→apex redirectRegex matches the new apex.
+    if SITE_YML.exists():
+        svc = _parse_service_doc(SITE_YML, "system")
+        upstream = resolve_site_upstream(svc.upstream if svc else SITE_PLACEHOLDER_UPSTREAM)
+        _write_route_yaml(SITE_YML, _site_yaml_body(new_domain, upstream))
 
 
 def _patch_traefik_acme(*, email: str, staging: bool) -> None:
