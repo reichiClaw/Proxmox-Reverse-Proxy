@@ -388,22 +388,33 @@ def ensure_dynamic_readable() -> list[str]:
 
 
 def bump_traefik_revision(reason: str = "") -> None:
-    """Touch a top-level watched file so Traefik reloads nested apps/ changes.
+    """Nudge Traefik's top-level file watcher after nested apps/ publishes.
 
-    Traefik's file provider has repeatedly kept a stale in-memory config when
-    only a nested apps/*.yml changed after a prior permission error. Updating
-    this top-level sentinel forces a successful watcher callback.
+    Traefik can keep a stale in-memory config when only a nested apps/*.yml
+    changed (especially after a prior permission error). Writing a tiny valid
+    middleware stub at the watched root forces a successful reload.
+
+    Important: ``http: {}`` is rejected by Traefik
+    (\"http cannot be a standalone element\") and disables the whole file
+    provider — never emit an empty http block.
     """
     DYNAMIC_DIR.mkdir(parents=True, exist_ok=True)
     from datetime import datetime, timezone
 
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    # Unique unused middleware — safe no-op, valid dynamic HTTPConfiguration.
+    safe_reason = "".join(c if c.isalnum() or c in "-._" else "-" for c in (reason or "publish"))[:48]
     body = (
         "# Auto-updated by Gate admin — do not edit.\n"
         "# Forces Traefik file-provider reload after nested config publishes.\n"
         f"# revised: {stamp}\n"
-        f"# reason: {reason or 'publish'}\n"
-        "http: {}\n"
+        f"# reason: {safe_reason}\n"
+        "http:\n"
+        "  middlewares:\n"
+        "    gate-rev:\n"
+        "      headers:\n"
+        "        customRequestHeaders:\n"
+        f"          X-Gate-Rev: \"{stamp}\"\n"
     )
     tmp = REVISION_YML.with_suffix(".yml.tmp")
     tmp.write_text(body, encoding="utf-8")

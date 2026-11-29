@@ -12,7 +12,9 @@ def test_create_bumps_revision_and_keeps_0644():
     store.create_service("app1", "http://10.0.0.5:80")
     assert REVISION_YML.exists()
     text = REVISION_YML.read_text()
-    assert "app1.yml" in text or "revised:" in text
+    assert "gate-rev" in text
+    assert "http: {}" not in text
+    assert "X-Gate-Rev" in text
     assert (REVISION_YML.stat().st_mode & 0o777) == 0o644
     assert ((APPS_DIR / "app1.yml").stat().st_mode & 0o777) == 0o644
 

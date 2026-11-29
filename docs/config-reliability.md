@@ -17,7 +17,7 @@
 2. Backup the previous file under `config/backups/` (outside the watched tree).  
 3. Atomically write the route YAML as **mode `0644`**, then `chmod` again after replace (UMask-safe).  
 4. `ensure_dynamic_readable()` normalizes every `dynamic/**/*.yml` to `0644` before publish.  
-5. Update top-level `dynamic/gate-revision.yml` so Traefik’s directory watcher always sees a top-level change.  
+5. Update top-level `dynamic/gate-revision.yml` (tiny valid `gate-rev` middleware — **not** empty `http: {}`, which Traefik rejects and then loads no file routes).  
 6. Poll local Traefik API `http://127.0.0.1:8090` until the active service URL matches (or timeout).  
 7. Optionally probe backend direct + via Traefik (SNI).  
 8. Persist Saved / Active / Checked timestamps in `config/runtime-status.json`.
