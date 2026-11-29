@@ -555,15 +555,28 @@ def _parse_service_doc(path: Path, source: str) -> Service | None:
 
 
 def _site_yaml_body(domain: str, upstream: str) -> str:
-    """Top-level apex + www route (system, like pve/gate)."""
+    """Top-level apex + www routes (system, like pve/gate).
+
+    Separate routers so ACME can issue for the apex even when www DNS is missing.
+    """
     return (
         f"# Managed by Gate — system route for https://{domain} and https://www.{domain}\n"
         f"# Upstream {upstream} is the built-in HTML placeholder when it points at :8100.\n"
+        "# Apex and www are separate routers so each gets its own ACME cert.\n"
         "\n"
         "http:\n"
         "  routers:\n"
         "    site:\n"
-        f'      rule: "Host(`{domain}`) || Host(`www.{domain}`)"\n'
+        f'      rule: "Host(`{domain}`)"\n'
+        "      entryPoints:\n"
+        "        - websecure\n"
+        "      tls:\n"
+        "        certResolver: le\n"
+        "      service: site\n"
+        "      middlewares:\n"
+        "        - secured\n"
+        "    site-www:\n"
+        f'      rule: "Host(`www.{domain}`)"\n'
         "      entryPoints:\n"
         "        - websecure\n"
         "      tls:\n"

@@ -7,7 +7,16 @@
 http:
   routers:
     site:
-      rule: "Host(`example.com`) || Host(`www.example.com`)"
+      rule: "Host(`example.com`)"
+      entryPoints:
+        - websecure
+      tls:
+        certResolver: le
+      service: site
+      middlewares:
+        - secured
+    site-www:
+      rule: "Host(`www.example.com`)"
       entryPoints:
         - websecure
       tls:

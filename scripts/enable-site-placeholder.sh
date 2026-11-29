@@ -5,10 +5,48 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DOMAIN=""
+ACME_EMAIL=""
 if [[ -f "$ROOT/config/base.env" ]]; then
   DOMAIN="$(grep -E '^DOMAIN=' "$ROOT/config/base.env" | head -1 | cut -d= -f2- | tr -d '"' | tr -d "'")"
+  ACME_EMAIL="$(grep -E '^ACME_EMAIL=' "$ROOT/config/base.env" | head -1 | cut -d= -f2- | tr -d '"' | tr -d "'")"
 fi
 DOMAIN="${DOMAIN:-rcserver.io}"
+
+echo "==> ACME contact email"
+TRAEFIK_YML="$ROOT/config/traefik.yml"
+CURRENT_EMAIL="$(grep -E '^\s*email:' "$TRAEFIK_YML" | head -1 | sed -E 's/.*email:\s*//' | tr -d '"' | tr -d "'")"
+if [[ -z "$ACME_EMAIL" || "$ACME_EMAIL" == *example.com ]]; then
+  echo "ERROR: config/base.env ACME_EMAIL is missing or still *@example.com" >&2
+  echo "       Let's Encrypt rejects example.com contacts — set a real mailbox, e.g.:" >&2
+  echo "       sed -i 's/^ACME_EMAIL=.*/ACME_EMAIL=you@yourdomain.com/' $ROOT/config/base.env" >&2
+  exit 1
+fi
+if [[ "$CURRENT_EMAIL" != "$ACME_EMAIL" || "$CURRENT_EMAIL" == *example.com ]]; then
+  echo "  syncing traefik.yml email: ${CURRENT_EMAIL:-<none>} -> ${ACME_EMAIL}"
+  sed -i -E "s|^(\s*email:\s*).*$|\1${ACME_EMAIL}|" "$TRAEFIK_YML"
+  # Drop only the ACME account object so Traefik re-registers with the new email.
+  # Existing Certificates entries are kept.
+  python3 - <<'PY' || true
+import json
+from pathlib import Path
+p = Path("/var/lib/traefik/acme.json")
+if not p.exists():
+    raise SystemExit(0)
+data = json.loads(p.read_text() or "{}")
+changed = False
+for blob in data.values():
+    if isinstance(blob, dict) and "Account" in blob:
+        blob.pop("Account", None)
+        changed = True
+if changed:
+    p.write_text(json.dumps(data, indent=2) + "\n")
+    print("  cleared ACME Account for re-registration (certs kept)")
+PY
+  NEED_TRAEFIK_RESTART=1
+else
+  echo "  ok: ${ACME_EMAIL}"
+  NEED_TRAEFIK_RESTART=0
+fi
 
 echo "==> Installing gate-site (127.0.0.1:8100)"
 install -d -m 0755 /usr/local/share/gate-site
@@ -25,15 +63,33 @@ SITE_YML="$ROOT/config/dynamic/site.yml"
 # Remove legacy apps/site.yml so it does not duplicate / confuse the GUI
 rm -f "$ROOT/config/dynamic/apps/site.yml"
 
-echo "==> Writing system site route for ${DOMAIN} + www.${DOMAIN}"
+# Keep custom upstream if site.yml already points elsewhere.
+UPSTREAM="http://127.0.0.1:8100"
+if [[ -f "$SITE_YML" ]]; then
+  PREV="$(grep -E '^\s*-\s*url:' "$SITE_YML" | head -1 | sed -E 's/.*url:\s*"([^"]+)".*/\1/' || true)"
+  if [[ -n "${PREV:-}" ]]; then
+    UPSTREAM="$PREV"
+  fi
+fi
+
+echo "==> Writing system site routes for ${DOMAIN} and www.${DOMAIN} (separate ACME)"
 cat >"$SITE_YML" <<EOF
 # Managed by scripts/enable-site-placeholder.sh — system route (like pve/gate)
-# https://${DOMAIN} and https://www.${DOMAIN} → http://127.0.0.1:8100
+# Separate routers so apex can get a cert even if www DNS is missing.
 
 http:
   routers:
     site:
-      rule: "Host(\`${DOMAIN}\`) || Host(\`www.${DOMAIN}\`)"
+      rule: "Host(\`${DOMAIN}\`)"
+      entryPoints:
+        - websecure
+      tls:
+        certResolver: le
+      service: site
+      middlewares:
+        - secured
+    site-www:
+      rule: "Host(\`www.${DOMAIN}\`)"
       entryPoints:
         - websecure
       tls:
@@ -47,10 +103,16 @@ http:
       loadBalancer:
         passHostHeader: true
         servers:
-          - url: "http://127.0.0.1:8100"
+          - url: "${UPSTREAM}"
 EOF
 chmod 0644 "$SITE_YML"
 chown gate:gate "$SITE_YML" 2>/dev/null || true
+
+if [[ "${NEED_TRAEFIK_RESTART:-0}" == "1" ]]; then
+  echo "==> Restarting Traefik (ACME email changed)"
+  systemctl restart traefik.service
+  sleep 2
+fi
 
 REV="$ROOT/config/dynamic/gate-revision.yml"
 TS="$(date -u +%Y-%m-%dT%H:%M:%SZ)"

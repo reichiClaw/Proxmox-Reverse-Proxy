@@ -206,8 +206,10 @@ class TestServices:
         assert created.host == "test.example.com"
         assert created.upstream == SITE_PLACEHOLDER_UPSTREAM
         assert created.uses_placeholder is True
-        assert "Host(`test.example.com`)" in SITE_YML.read_text()
-        assert "Host(`www.test.example.com`)" in SITE_YML.read_text()
+        text = SITE_YML.read_text()
+        assert 'rule: "Host(`test.example.com`)"' in text
+        assert 'rule: "Host(`www.test.example.com`)"' in text
+        assert "site-www:" in text
 
         # Wrong apex from repo template — repair host, keep custom upstream.
         SITE_YML.write_text(
