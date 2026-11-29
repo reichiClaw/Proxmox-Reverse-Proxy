@@ -18,6 +18,8 @@ GATE_YML = APPS_DIR / "gate.yml"
 MIDDLEWARES_YML = DYNAMIC_DIR / "middlewares.yml"
 # Route ids that are always "system" (not deletable; only upstream editable).
 SYSTEM_ROUTE_NAMES = frozenset({"pve", "gate", "site"})
+# Built-in apex/www placeholder (gate-site.service). Empty site upstream → this.
+SITE_PLACEHOLDER_UPSTREAM = "http://127.0.0.1:8100"
 TEMPLATE_YML = APPS_DIR / "_template.yml.example"
 SETTINGS_FILE = CONFIG_DIR / "gui.env"
 # Outside Traefik's watched tree — revision/status/backups live here.

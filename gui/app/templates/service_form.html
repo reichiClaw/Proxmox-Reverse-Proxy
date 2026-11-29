@@ -6,6 +6,8 @@
     <p class="lede">
       {% if mode == 'create' %}
       Creates a TLS route. Leave path empty for a whole subdomain, or set a path to share a host with another backend.
+      {% elif service and service.name == 'site' %}
+      Apex + www ({{ service.host }}). Leave upstream empty for the built-in placeholder; set a URL to proxy a real site like any other service.
       {% elif service and service.source == 'system' %}
       System service ({{ service.name }}): name and public host are fixed. Only the upstream can be changed.
       {% else %}
@@ -79,8 +81,17 @@
   <label>
     <span>Public host</span>
     <code>{{ service.host }}{% if service.name == 'site' %} · www.{{ service.host }}{% endif %}</code>
-    <small>{% if service.name == 'site' %}Apex + www placeholder. Point upstream at a real site when ready; hosts stay fixed.{% else %}Fixed for system services (pve / gate). Change the domain under Settings if you rename the whole zone.{% endif %}</small>
+    <small>{% if service.name == 'site' %}Fixed apex + www. Not shown in the domain list for other services.{% else %}Fixed for system services (pve / gate). Change the domain under Settings if you rename the whole zone.{% endif %}</small>
   </label>
+  {% if service.name == 'site' %}
+  <div class="status-pills">
+    {% if service.uses_placeholder %}
+    <span class="pill ok">Placeholder active</span>
+    {% else %}
+    <span class="pill ok">Custom upstream</span>
+    {% endif %}
+  </div>
+  {% endif %}
   {% endif %}
 
   {% if service is none or service.source != 'system' %}
@@ -122,8 +133,14 @@
 
   <label>
     <span>Upstream URL</span>
+    {% if service and service.name == 'site' %}
+    <input name="upstream" type="url" placeholder="http://10.2.0.20:80 — leave empty for placeholder"
+           value="{% if service.uses_placeholder %}{% else %}{{ service.upstream }}{% endif %}" />
+    <small>Leave empty to serve the built-in placeholder. Enter a backend URL to reverse-proxy apex + www like a normal service. Clear the field and save to restore the placeholder.</small>
+    {% else %}
     <input name="upstream" type="url" placeholder="http://10.10.10.20:3000" value="{{ service.upstream if service else '' }}" required />
     <small>Reachable from the Traefik LXC. For Proxmox use <code>https://10.0.0.4:8006</code> (verified via pve-root-ca).</small>
+    {% endif %}
   </label>
 
   <div class="form-actions">

@@ -18,6 +18,7 @@ from .paths import (
     PVE_YML,
     REVISION_YML,
     SETTINGS_FILE,
+    SITE_PLACEHOLDER_UPSTREAM,
     SITE_YML,
     SYSTEM_ROUTE_NAMES,
     TRAEFIK_YML,
@@ -111,6 +112,24 @@ class Service:
         """Registrable domain (apex), never a TLD fragment like ``io``."""
         _, base = split_public_host(self.host)
         return base
+
+    @property
+    def uses_placeholder(self) -> bool:
+        """True when apex/www still points at the built-in placeholder page."""
+        return self.name == "site" and is_site_placeholder_upstream(self.upstream)
+
+
+def is_site_placeholder_upstream(upstream: str) -> bool:
+    u = (upstream or "").strip().rstrip("/")
+    return not u or u == SITE_PLACEHOLDER_UPSTREAM.rstrip("/")
+
+
+def resolve_site_upstream(upstream: str | None) -> str:
+    """Empty / placeholder marker → local gate-site; otherwise a normal URL."""
+    raw = (upstream or "").strip()
+    if is_site_placeholder_upstream(raw):
+        return SITE_PLACEHOLDER_UPSTREAM
+    return validate_upstream(raw)
 
 
 @dataclass
@@ -750,7 +769,13 @@ def update_system_service(name: str, *, upstream: str | None = None) -> Service:
     svc = get_service(name)
     if svc is None or svc.path is None:
         raise ValueError(f"System service '{name}' not found.")
-    upstream = validate_upstream(upstream if upstream is not None else svc.upstream)
+    if name == "site":
+        # Blank upstream keeps/restores the built-in placeholder page.
+        upstream = resolve_site_upstream(
+            upstream if upstream is not None else svc.upstream
+        )
+    else:
+        upstream = validate_upstream(upstream if upstream is not None else svc.upstream)
     with svc.path.open(encoding="utf-8") as fh:
         doc = yaml.safe_load(fh) or {}
     http = doc.setdefault("http", {})

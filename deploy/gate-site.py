@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Apex + www placeholder page for Gate (loopback only)."""
+"""Serve the apex/www HTML placeholder for Gate (loopback only).
+
+Traefik routes Host(apex) || Host(www.apex) here while no custom upstream
+is configured. Visitors get a real HTML page in the browser.
+"""
 from __future__ import annotations
 
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -7,10 +11,39 @@ from pathlib import Path
 
 PORT = 8100
 HTML_PATH = Path("/usr/local/share/gate-site/index.html")
-FALLBACK = """<!DOCTYPE html><html><head><meta charset="utf-8"><title>{host}</title></head>
-<body style="font-family:sans-serif;text-align:center;padding:3rem">
-<p>{host}</p><h1>Nothing here yet</h1>
-<p>This domain is reserved for future use.</p></body></html>
+
+# Full page embedded so the browser always gets HTML even if the file install failed.
+EMBEDDED = """<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>{host}</title>
+  <style>
+    :root {{ --ink:#14212b; --muted:#5c6b76; --line:rgba(20,33,43,.12);
+      --bg1:#f7f1e8; --bg2:#e7eef2; --surface:rgba(255,252,247,.88); }}
+    * {{ box-sizing:border-box; }}
+    body {{ margin:0; min-height:100vh; font-family:system-ui,sans-serif; color:var(--ink);
+      background:linear-gradient(160deg,var(--bg1),var(--bg2));
+      display:grid; place-items:center; padding:2rem 1.25rem; }}
+    main {{ width:min(28rem,100%); padding:2.25rem 1.75rem; border:1px solid var(--line);
+      border-radius:18px; background:var(--surface); text-align:center; }}
+    .brand {{ margin:0 0 1.1rem; font-size:.78rem; letter-spacing:.14em;
+      text-transform:uppercase; color:var(--muted); font-weight:600; }}
+    h1 {{ margin:0 0 .85rem; font-size:clamp(1.65rem,4vw,2.15rem); font-weight:650; }}
+    p {{ margin:0; color:var(--muted); line-height:1.55; }}
+    .hint {{ margin-top:1.35rem; padding-top:1.1rem; border-top:1px solid var(--line); font-size:.88rem; }}
+  </style>
+</head>
+<body>
+  <main>
+    <p class="brand">{host}</p>
+    <h1>Nothing here yet</h1>
+    <p>This domain is online, but no website is published on the apex yet. Services live on subdomains.</p>
+    <p class="hint">Placeholder page · managed by Gate</p>
+  </main>
+</body>
+</html>
 """
 
 
@@ -18,14 +51,13 @@ def load_template() -> str:
     try:
         return HTML_PATH.read_text(encoding="utf-8")
     except OSError:
-        return FALLBACK
+        return EMBEDDED
 
 
 class Handler(BaseHTTPRequestHandler):
     def _body(self) -> bytes:
         host = (self.headers.get("Host") or "site").split(":")[0]
-        display = host
-        html = load_template().replace("{{HOST}}", display).replace("{host}", display)
+        html = load_template().replace("{{HOST}}", host).replace("{host}", host)
         return html.encode()
 
     def do_GET(self):  # noqa: N802

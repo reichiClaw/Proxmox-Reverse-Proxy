@@ -179,6 +179,23 @@ class TestServices:
         with pytest.raises(ValueError, match="reserved"):
             store.create_service("gate", "http://127.0.0.1:8080")
 
+    def test_site_empty_upstream_restores_placeholder(self):
+        from gui.app.paths import SITE_PLACEHOLDER_UPSTREAM, SITE_YML
+
+        SITE_YML.write_text(
+            'http:\n  routers:\n    site:\n'
+            '      rule: "Host(`test.example.com`) || Host(`www.test.example.com`)"\n'
+            "  services:\n    site:\n      loadBalancer:\n"
+            f'        servers:\n          - url: "http://10.2.0.9:80"\n',
+            encoding="utf-8",
+        )
+        svc = store.update_system_service("site", upstream="")
+        assert svc.upstream == SITE_PLACEHOLDER_UPSTREAM
+        assert svc.uses_placeholder is True
+        svc2 = store.update_system_service("site", upstream="http://10.2.0.9:8080")
+        assert svc2.upstream == "http://10.2.0.9:8080"
+        assert svc2.uses_placeholder is False
+
     def test_apex_host_does_not_yield_tld_domain(self):
         label, base = store.split_public_host(
             "test.example.com", known_domains=["test.example.com"]
