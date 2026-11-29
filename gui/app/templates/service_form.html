@@ -68,7 +68,7 @@
     {% if mode == 'create' %}
     <input name="name" id="name-input" placeholder="gotify-webhook" pattern="[a-z0-9]([-a-z0-9]*[a-z0-9])?" required autofocus />
     {% else %}
-    <input name="new_name" id="name-input" value="{{ service.name }}" pattern="[a-z0-9]([-a-z0-9]*[a-z0-9])?" {% if service.source == 'system' %}readonly{% endif %} required autofocus />
+    <input name="new_name" id="name-input" value="{{ service.name }}" pattern="[a-z0-9]([-a-z0-9]*[a-z0-9])?" {% if service.source == 'system' or service.name == 'gate' %}readonly{% endif %} required autofocus />
     {% endif %}
     <small>Unique id and YAML filename. Usually matches the subdomain.</small>
   </label>

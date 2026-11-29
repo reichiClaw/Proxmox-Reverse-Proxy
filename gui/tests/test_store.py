@@ -26,6 +26,9 @@ class TestValidateName:
         with pytest.raises(ValueError):
             store.validate_name("gate")
 
+    def test_allow_reserved_for_existing_gate(self):
+        assert store.validate_name("gate", allow_reserved=True) == "gate"
+
 
 class TestValidateUpstream:
     @pytest.mark.parametrize(
@@ -144,6 +147,28 @@ class TestServices:
     def test_system_service_cannot_be_deleted(self):
         with pytest.raises(ValueError):
             store.delete_service("pve")
+
+    def test_existing_gate_service_can_be_updated(self):
+        # Seed the managed gate route (create would reject the reserved name).
+        from gui.app.paths import APPS_DIR
+
+        (APPS_DIR / "gate.yml").write_text(
+            store._render_app_yaml(
+                "gate",
+                "test.example.com",
+                "http://127.0.0.1:8080",
+                allow_reserved=True,
+            ),
+            encoding="utf-8",
+        )
+        svc = store.update_service("gate", upstream="http://127.0.0.1:8081")
+        assert svc.name == "gate"
+        assert svc.upstream == "http://127.0.0.1:8081"
+        assert "gate-errors" in (APPS_DIR / "gate.yml").read_text()
+
+    def test_cannot_create_reserved_gate(self):
+        with pytest.raises(ValueError, match="reserved"):
+            store.create_service("gate", "http://127.0.0.1:8080")
 
     def test_rename_service(self):
         store.create_service("gitea", "http://10.0.0.5:3000")

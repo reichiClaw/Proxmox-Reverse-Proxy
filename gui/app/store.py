@@ -256,11 +256,13 @@ def save_settings(settings: Settings, *, rewrite_hosts: bool = True) -> None:
         _rewrite_all_hosts(old.domain, settings.domain)
 
 
-def validate_name(name: str) -> str:
+def validate_name(name: str, *, allow_reserved: bool = False) -> str:
     name = name.strip().lower()
     if not NAME_RE.match(name):
         raise ValueError("Name must be a lowercase DNS label (e.g. gitea, my-app).")
-    if name in RESERVED_NAMES:
+    # "gate" is reserved for *new* routes, but apps/gate.yml is a real managed
+    # service — editing it must keep name/subdomain "gate".
+    if name in RESERVED_NAMES and not allow_reserved:
         raise ValueError(f"Name '{name}' is reserved.")
     return name
 
@@ -331,9 +333,11 @@ def validate_route_path(route_path: str) -> str:
     return route_path
 
 
-def validate_subdomain(subdomain: str, *, fallback: str) -> str:
+def validate_subdomain(
+    subdomain: str, *, fallback: str, allow_reserved: bool = False
+) -> str:
     label = (subdomain or "").strip().lower() or fallback
-    return validate_name(label)
+    return validate_name(label, allow_reserved=allow_reserved)
 
 
 def list_unreadable_dynamic() -> list[str]:
@@ -524,6 +528,7 @@ def _render_app_yaml(
     *,
     subdomain: str | None = None,
     route_path: str = "",
+    allow_reserved: bool = False,
 ) -> str:
     mws = validate_middlewares(middlewares or ["secured"])
     # Gate admin UI must keep edge middlewares even if a stale parse dropped them.
@@ -532,8 +537,16 @@ def _render_app_yaml(
         for mw in required:
             if mw not in mws:
                 mws.append(mw)
+        allow_reserved = True
     mw_yaml = "\n".join(f"        - {m}" for m in mws)
-    label = validate_subdomain(subdomain or name, fallback=name)
+    # Name itself is the router id; only validate DNS shape when reserved.
+    if name in RESERVED_NAMES and not allow_reserved:
+        raise ValueError(f"Name '{name}' is reserved.")
+    if not NAME_RE.match(name):
+        raise ValueError("Name must be a lowercase DNS label (e.g. gitea, my-app).")
+    label = validate_subdomain(
+        subdomain or name, fallback=name, allow_reserved=allow_reserved
+    )
     route_path = validate_route_path(route_path)
     host = f"{label}.{domain}"
     if route_path:
@@ -638,11 +651,24 @@ def update_service(
     upstream = validate_upstream(upstream if upstream is not None else svc.upstream)
     settings = load_settings()
     chosen_domain = _resolve_domain(settings, domain, current=svc.domain)
-    target_name = validate_name(new_name) if new_name and new_name != name else name
+    # Keep existing reserved ids (e.g. gate); never rename *to* a reserved name.
+    if new_name and new_name != name:
+        target_name = validate_name(new_name, allow_reserved=False)
+    else:
+        target_name = name
     new_path = APPS_DIR / f"{target_name}.yml"
+    proposed_sub = (
+        subdomain if subdomain is not None else (svc.subdomain or target_name)
+    )
+    proposed_norm = (proposed_sub or "").strip().lower()
+    keep_reserved_label = target_name in RESERVED_NAMES or (
+        proposed_norm in RESERVED_NAMES
+        and proposed_norm in {(svc.subdomain or "").lower(), name}
+    )
     label = validate_subdomain(
-        subdomain if subdomain is not None else (svc.subdomain or target_name),
+        proposed_sub,
         fallback=target_name,
+        allow_reserved=keep_reserved_label or target_name in RESERVED_NAMES,
     )
     path_prefix = (
         validate_route_path(route_path)
@@ -660,6 +686,7 @@ def update_service(
         svc.middlewares,
         subdomain=label,
         route_path=path_prefix,
+        allow_reserved=target_name in RESERVED_NAMES,
     )
     _write_route_yaml(new_path, content)
     if target_name != name and svc.path and svc.path.exists():
