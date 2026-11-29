@@ -369,7 +369,21 @@ async def logout(request: Request, csrf_token: Annotated[str, Form()] = ""):
 async def services_list(request: Request):
     if redir := _require_login(request):
         return redir
+    had_www = get_service("www") is not None
+    had_site = get_service("site") is not None
     ensure_apex_routes()
+    if not had_www and get_service("www") is not None:
+        _flash(
+            request,
+            "Created system route www (redirect → apex). Edit it to change the target URL.",
+            "ok",
+        )
+    if not had_site and get_service("site") is not None:
+        _flash(
+            request,
+            "Created system route site (apex homepage / placeholder).",
+            "ok",
+        )
     snap = runtime_mod.fetch_runtime()
     statuses = statusstore.all_statuses()
     rows = [publish_mod.service_view(s, statuses, snap) for s in list_services()]

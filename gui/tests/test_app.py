@@ -260,7 +260,8 @@ class TestStatusAndDiagnose:
 
         www_edit = client.get("/services/www/edit")
         assert www_edit.status_code == 200
-        assert "Redirect to" in www_edit.text
+        assert 'name="route_mode"' in www_edit.text
+        assert "Redirect to URL" in www_edit.text
         token = get_csrf(client, "/services/www/edit")
         resp = client.post(
             "/services/www/edit",

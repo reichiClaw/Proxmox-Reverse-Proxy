@@ -5,7 +5,7 @@
     <h1>{% if mode == 'create' %}Add service{% else %}Edit {{ service.name }}{% endif %}</h1>
     <p class="lede">
       {% if mode == 'create' %}
-      Creates a TLS route. Choose proxy (backend) or redirect (send browsers elsewhere).
+      Creates a TLS route. Use <strong>Route mode</strong> below: proxy (backend) or redirect (301 to a URL). Do not name it <code>www</code> or <code>site</code> — those appear automatically under Services.
       {% elif service and service.name == 'www' %}
       www.{{ service.domain }} permanently redirects to the URL below (usually the apex homepage).
       {% elif service and service.name == 'site' %}
@@ -124,51 +124,52 @@
     <code id="host-preview">{% if service %}{{ service.public_url }}{% else %}https://name.{{ settings.domain }}{% endif %}</code>
   </label>
 
-  {% if service and service.name == 'www' %}
-  <input type="hidden" name="route_mode" value="redirect" />
-  <label>
-    <span>Redirect to (URL)</span>
-    <input name="upstream" type="text" inputmode="url" autocomplete="off" required
-           placeholder="https://{{ service.domain }}/"
-           value="{{ service.upstream }}" />
-    <small>Browsers hitting www are sent here (301). Usually <code>https://{{ service.domain }}/</code>.</small>
-  </label>
-  {% elif service and service.name == 'site' %}
-  <label>
-    <span>Homepage mode</span>
-    <select name="route_mode" id="route-mode">
-      <option value="placeholder" {% if service.uses_placeholder %}selected{% endif %}>Built-in HTML placeholder</option>
-      <option value="proxy" {% if service.kind == 'proxy' and not service.uses_placeholder %}selected{% endif %}>Reverse proxy (upstream)</option>
-      <option value="redirect" {% if service.is_redirect %}selected{% endif %}>Redirect to URL</option>
-    </select>
-  </label>
-  <label id="target-url-label">
-    <span id="target-url-title">Target URL</span>
-    <input name="upstream" id="target-url" type="text" inputmode="url" autocomplete="off"
-           placeholder="https://… or http://10.x.x.x:port"
-           value="{% if service.uses_placeholder %}{% else %}{{ service.upstream }}{% endif %}" />
-    <small id="target-url-help">Used for proxy or redirect mode.</small>
-  </label>
-  {% elif service and service.source == 'system' %}
+  {# Mode dropdown: always visible for www/site/apps. pve/gate stay proxy-only. #}
+  {% if service and service.name in ['pve', 'gate'] %}
   <label>
     <span>Upstream URL</span>
     <input name="upstream" type="text" inputmode="url" placeholder="http://10.10.10.20:3000" value="{{ service.upstream }}" required />
+    <small>System proxy target (fixed host).</small>
   </label>
   {% else %}
   <label>
-    <span>Route mode</span>
+    <span>{% if service and service.name == 'site' %}Homepage mode{% else %}Route mode{% endif %}</span>
     <select name="route_mode" id="route-mode">
-      <option value="proxy" {% if not service or not service.is_redirect %}selected{% endif %}>Reverse proxy (upstream)</option>
-      <option value="redirect" {% if service and service.is_redirect %}selected{% endif %}>Redirect to URL</option>
+      {% if service and service.name == 'site' %}
+      <option value="placeholder" {% if service.uses_placeholder %}selected{% endif %}>Built-in HTML placeholder</option>
+      {% endif %}
+      {% if not (service and service.name == 'www') %}
+      <option value="proxy" {% if service and service.kind == 'proxy' and not service.uses_placeholder %}selected{% elif not service %}selected{% endif %}>Reverse proxy (upstream)</option>
+      {% endif %}
+      <option value="redirect" {% if service and service.is_redirect %}selected{% elif service and service.name == 'www' %}selected{% endif %}>Redirect to URL</option>
     </select>
-    <small>Proxy forwards to a backend. Redirect issues an HTTP 301 to the URL you enter.</small>
+    <small>
+      {% if service and service.name == 'www' %}
+      www always redirects; set the destination URL below (usually the apex).
+      {% elif service and service.name == 'site' %}
+      Placeholder = local HTML page. Proxy = backend. Redirect = send browsers to another URL.
+      {% else %}
+      Proxy forwards to a backend. Redirect issues an HTTP 301 to the URL you enter.
+      {% endif %}
+    </small>
   </label>
   <label id="target-url-label">
-    <span id="target-url-title">{% if service and service.is_redirect %}Redirect to (URL){% else %}Upstream URL{% endif %}</span>
-    <input name="upstream" id="target-url" type="text" inputmode="url" autocomplete="off" required
-           placeholder="http://10.10.10.20:3000"
-           value="{{ service.upstream if service else '' }}" />
-    <small id="target-url-help">Reachable from the Traefik LXC for proxy; public https URL for redirect.</small>
+    <span id="target-url-title">
+      {% if service and (service.is_redirect or service.name == 'www') %}Redirect to (URL)
+      {% elif service and service.uses_placeholder %}Target URL
+      {% else %}Upstream URL{% endif %}
+    </span>
+    <input name="upstream" id="target-url" type="text" inputmode="url" autocomplete="off"
+           placeholder="{% if service and service.name == 'www' %}https://{{ service.domain }}/{% else %}http://10.10.10.20:3000{% endif %}"
+           value="{% if service and service.uses_placeholder %}{% elif service %}{{ service.upstream }}{% endif %}"
+           {% if not (service and service.uses_placeholder) %}required{% endif %} />
+    <small id="target-url-help">
+      {% if service and service.name == 'www' %}
+      Usually <code>https://{{ service.domain }}/</code>.
+      {% else %}
+      Used for proxy or redirect. Not required for the built-in placeholder.
+      {% endif %}
+    </small>
   </label>
   {% endif %}
 
@@ -177,7 +178,7 @@
     <a class="btn ghost" href="/services">Cancel</a>
   </div>
 </form>
-{% if not (service and service.name == 'www') and not (service and service.source == 'system' and service.name not in ['site']) %}
+{% if not (service and service.name in ['pve', 'gate']) %}
 <script>
 (function () {
   var mode = document.getElementById("route-mode");

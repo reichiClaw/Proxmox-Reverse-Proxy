@@ -367,6 +367,11 @@ def validate_name(name: str, *, allow_reserved: bool = False) -> str:
     # "gate" is reserved for *new* routes, but apps/gate.yml is a real managed
     # service — editing it must keep name/subdomain "gate".
     if name in RESERVED_NAMES and not allow_reserved:
+        if name in ("www", "site"):
+            raise ValueError(
+                f"'{name}' is a built-in system route — open Services; "
+                "Gate creates it automatically (do not Add service with that name)."
+            )
         raise ValueError(f"Name '{name}' is reserved.")
     return name
 
