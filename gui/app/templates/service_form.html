@@ -6,6 +6,8 @@
     <p class="lede">
       {% if mode == 'create' %}
       Creates a TLS route. Leave path empty for a whole subdomain, or set a path to share a host with another backend.
+      {% elif service and service.source == 'system' %}
+      System service ({{ service.name }}): name and public host are fixed. Only the upstream can be changed.
       {% else %}
       Save publishes Traefik YAML with correct permissions and waits for Traefik to show the new target as active.
       {% endif %}
@@ -68,10 +70,18 @@
     {% if mode == 'create' %}
     <input name="name" id="name-input" placeholder="gotify-webhook" pattern="[a-z0-9]([-a-z0-9]*[a-z0-9])?" required autofocus />
     {% else %}
-    <input name="new_name" id="name-input" value="{{ service.name }}" pattern="[a-z0-9]([-a-z0-9]*[a-z0-9])?" {% if service.source == 'system' or service.name == 'gate' %}readonly{% endif %} required autofocus />
+    <input name="new_name" id="name-input" value="{{ service.name }}" pattern="[a-z0-9]([-a-z0-9]*[a-z0-9])?" {% if service.source == 'system' %}readonly{% endif %} required autofocus />
     {% endif %}
-    <small>Unique id and YAML filename. Usually matches the subdomain.</small>
+    <small>{% if service and service.source == 'system' %}Fixed system route id.{% else %}Unique id and YAML filename. Usually matches the subdomain.{% endif %}</small>
   </label>
+
+  {% if mode == 'edit' and service and service.source == 'system' %}
+  <label>
+    <span>Public host</span>
+    <code>{{ service.host }}</code>
+    <small>Fixed for system services (pve / gate). Change the domain under Settings if you rename the whole zone.</small>
+  </label>
+  {% endif %}
 
   {% if service is none or service.source != 'system' %}
   <label>

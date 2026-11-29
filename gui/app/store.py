@@ -14,9 +14,11 @@ from .paths import (
     BASE_ENV,
     BASE_ENV_EXAMPLE,
     DYNAMIC_DIR,
+    GATE_YML,
     PVE_YML,
     REVISION_YML,
     SETTINGS_FILE,
+    SYSTEM_ROUTE_NAMES,
     TRAEFIK_YML,
 )
 from . import statusstore
@@ -501,7 +503,9 @@ def list_services() -> list[Service]:
     items: list[Service] = []
     if APPS_DIR.exists():
         for path in sorted(APPS_DIR.glob("*.yml")):
-            svc = _parse_service_doc(path, "app")
+            # gate.yml is the admin UI route — fixed system entry like pve.
+            source = "system" if path.stem in SYSTEM_ROUTE_NAMES else "app"
+            svc = _parse_service_doc(path, source)
             if svc:
                 items.append(svc)
     if PVE_YML.exists():
@@ -698,6 +702,7 @@ def update_service(
 
 
 def update_system_service(name: str, *, upstream: str | None = None) -> Service:
+    """Update upstream only — name, host, and middlewares stay fixed."""
     svc = get_service(name)
     if svc is None or svc.path is None:
         raise ValueError(f"System service '{name}' not found.")
@@ -706,6 +711,7 @@ def update_system_service(name: str, *, upstream: str | None = None) -> Service:
         doc = yaml.safe_load(fh) or {}
     http = doc.setdefault("http", {})
     services = http.setdefault("services", {})
+    routers = http.setdefault("routers", {})
     # update first / matching service servers
     key = name if name in services else next(iter(services), None)
     if key is None:
@@ -716,6 +722,15 @@ def update_system_service(name: str, *, upstream: str | None = None) -> Service:
         servers[0]["url"] = upstream
     else:
         servers.append({"url": upstream})
+    # Keep Gate edge middlewares even if a prior edit dropped them.
+    if name == "gate":
+        router = routers.setdefault("gate", {})
+        mws = list(router.get("middlewares") or [])
+        for mw in ("secured", "gate-errors", "auth-ratelimit", "gate-buffering"):
+            if mw not in mws:
+                mws.append(mw)
+        router["middlewares"] = mws
+        router.setdefault("service", "gate")
     _write_route_yaml(
         svc.path,
         yaml.safe_dump(doc, sort_keys=False, default_flow_style=False),
@@ -730,8 +745,10 @@ def delete_service(name: str) -> None:
     svc = get_service(name)
     if svc is None:
         raise ValueError(f"Service '{name}' not found.")
-    if svc.source == "system":
-        raise ValueError("System services (e.g. pve) cannot be deleted from the GUI.")
+    if svc.source == "system" or name in SYSTEM_ROUTE_NAMES:
+        raise ValueError(
+            "System services (pve, gate) cannot be deleted from the GUI."
+        )
     if svc.path and svc.path.exists():
         statusstore.backup_file(svc.path)
         svc.path.unlink()

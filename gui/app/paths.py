@@ -12,7 +12,11 @@ TRAEFIK_YML = CONFIG_DIR / "traefik.yml"
 DYNAMIC_DIR = CONFIG_DIR / "dynamic"
 APPS_DIR = DYNAMIC_DIR / "apps"
 PVE_YML = DYNAMIC_DIR / "pve.yml"
+# Admin GUI route — lives under apps/ but is treated as a system service.
+GATE_YML = APPS_DIR / "gate.yml"
 MIDDLEWARES_YML = DYNAMIC_DIR / "middlewares.yml"
+# Route ids that are always "system" (not deletable; only upstream editable).
+SYSTEM_ROUTE_NAMES = frozenset({"pve", "gate"})
 TEMPLATE_YML = APPS_DIR / "_template.yml.example"
 SETTINGS_FILE = CONFIG_DIR / "gui.env"
 # Outside Traefik's watched tree — revision/status/backups live here.

@@ -43,7 +43,7 @@
     <tr>
       <td>
         <a class="host" href="{{ s.public_url }}" target="_blank" rel="noopener">{{ s.public_url.replace('https://', '') }}</a>
-        <div class="muted name">{{ s.name }} · {{ s.source }}{% if s.route_path %} · path{% endif %}</div>
+        <div class="muted name">{{ s.name }} · {% if s.source == 'system' %}system (fixed){% else %}{{ s.source }}{% endif %}{% if s.route_path %} · path{% endif %}</div>
       </td>
       <td>
         <code class="upstream">{{ s.upstream }}</code>

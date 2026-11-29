@@ -190,9 +190,16 @@ class TestServiceCrud:
         do_setup(client)
         token = get_csrf(client, "/services")
         client.post("/services/pve/delete", data={"csrf_token": token})
-        from gui.app.paths import PVE_YML
+        from gui.app.paths import GATE_YML, PVE_YML
 
         assert PVE_YML.exists()
+        client.post("/services/gate/delete", data={"csrf_token": token})
+        assert GATE_YML.exists()
+        page = client.get("/services")
+        assert "system (fixed)" in page.text
+        edit = client.get("/services/gate/edit")
+        assert "name and public host are fixed" in edit.text
+        assert 'name="subdomain"' not in edit.text
 
 
 class TestStatusAndDiagnose:
