@@ -69,15 +69,73 @@ sleep 1
 echo "==> Local backend"
 curl -fsS --connect-timeout 2 -H "Host: ${DOMAIN}" http://127.0.0.1:8100/ | head -5
 echo
+
+echo "==> Traefik dynamic path"
+if [[ -L /etc/traefik/dynamic ]]; then
+  echo "symlink: /etc/traefik/dynamic -> $(readlink -f /etc/traefik/dynamic)"
+elif [[ -d /etc/traefik/dynamic ]]; then
+  echo "WARN: /etc/traefik/dynamic is a real directory (not symlink to $ROOT/config/dynamic)"
+  echo "      Copying site.yml into Traefik's tree so the router loads."
+  install -m 0644 "$SITE_YML" /etc/traefik/dynamic/site.yml
+  if [[ -f "$REV" ]]; then
+    install -m 0644 "$REV" /etc/traefik/dynamic/gate-revision.yml
+  fi
+else
+  echo "WARN: /etc/traefik/dynamic missing"
+fi
+
+echo "==> Traefik routers (API)"
+if curl -fsS --connect-timeout 2 http://127.0.0.1:8090/api/http/routers >/tmp/gate-routers.json 2>/dev/null; then
+  python3 - <<'PY' || true
+import json
+from pathlib import Path
+data = json.loads(Path("/tmp/gate-routers.json").read_text())
+hits = [r for r in data if "site" in str(r.get("name","")).lower() or "rcserver" in str(r.get("rule","")).lower() or "Host(`" in str(r.get("rule",""))]
+for r in data:
+    rule = r.get("rule") or ""
+    name = r.get("name") or ""
+    if "site" in name.lower() or (DOMAIN := "") or True:
+        pass
+for r in sorted(data, key=lambda x: x.get("name") or ""):
+    name = r.get("name") or ""
+    rule = r.get("rule") or ""
+    if "site@" in name or name.startswith("site@") or name == "site" or "Host(`" in rule and "www." in rule:
+        print(f"  {name}: {rule} status={r.get('status')} provider={r.get('provider')}")
+# Also show any router whose rule mentions the apex without a subdomain label left of domain — printed above filter may miss; dump Host rules containing domain from env via file
+PY
+  # Show routers that mention this domain
+  grep -oE '"name":"[^"]*site[^"]*"|"rule":"Host\(`[^`]+`\)[^"]*"' /tmp/gate-routers.json | head -40 || true
+  python3 - "$DOMAIN" <<'PY' || true
+import json, sys
+from pathlib import Path
+domain = sys.argv[1]
+data = json.loads(Path("/tmp/gate-routers.json").read_text())
+found = False
+for r in data:
+    rule = r.get("rule") or ""
+    name = r.get("name") or ""
+    if domain in rule or name.startswith("site@"):
+        print(f"  {name}: {rule} status={r.get('status')}")
+        found = True
+if not found:
+    print(f"  (no router mentioning {domain} / site — Traefik has not loaded site.yml)")
+PY
+else
+  echo "  Traefik API 127.0.0.1:8090 unreachable — restart traefik after updating traefik.yml"
+fi
+
 echo "==> Via Traefik"
+# Prefer openssl s_client SNI check so "unrecognized_name" is obvious
+echo | openssl s_client -connect 127.0.0.1:443 -servername "${DOMAIN}" 2>&1 | \
+  grep -E 'subject=|issuer=|error|Verification|unrecognized' | head -8 || true
 curl -ksS --connect-timeout 5 --max-time 20 \
   --resolve "${DOMAIN}:443:127.0.0.1" \
   -w "\napex HTTP=%{http_code}\n" \
-  "https://${DOMAIN}/" | head -8
+  "https://${DOMAIN}/" | head -8 || true
 curl -ksS --connect-timeout 5 --max-time 20 \
   --resolve "www.${DOMAIN}:443:127.0.0.1" \
   -w "\nwww HTTP=%{http_code}\n" \
-  "https://www.${DOMAIN}/" | head -8
+  "https://www.${DOMAIN}/" | head -8 || true
 
 echo
 echo "GUI: Services → site (system / fixed apex+www)"

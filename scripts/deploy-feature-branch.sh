@@ -54,14 +54,19 @@ done
 
 echo "== fix git ownership (root-owned .git breaks gate fetch) =="
 # Earlier root git commands leave .git/objects root-owned; gate then cannot fetch.
-chown -R gate:gate "$ROOT/.git"
-chown gate:gate "$ROOT" 2>/dev/null || true
-# Keep secrets readable only by gate after chown of config (done again after restore).
+chown -R gate:gate "$ROOT"
 git config --global --add safe.directory "$ROOT" 2>/dev/null || true
 
 echo "== fetch + checkout ${BRANCH} =="
-runuser -u gate -- git -C "$ROOT" fetch origin "$BRANCH"
-runuser -u gate -- git -C "$ROOT" checkout -B "$BRANCH" "origin/$BRANCH"
+# Explicit refspec: some checkouts only update FETCH_HEAD and never create origin/<branch>.
+runuser -u gate -- git -C "$ROOT" fetch origin \
+  "+refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}"
+if runuser -u gate -- git -C "$ROOT" rev-parse --verify "origin/${BRANCH}" >/dev/null 2>&1; then
+  runuser -u gate -- git -C "$ROOT" checkout -B "$BRANCH" "origin/${BRANCH}"
+else
+  # Fallback: whatever fetch left in FETCH_HEAD
+  runuser -u gate -- git -C "$ROOT" checkout -B "$BRANCH" FETCH_HEAD
+fi
 
 echo "== restore live config over branch templates =="
 for f in "${KEEP[@]}" config/dynamic/pve.yml config/dynamic/middlewares.yml; do
