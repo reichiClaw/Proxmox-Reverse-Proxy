@@ -9,8 +9,8 @@ http:
     site-www-to-apex:
       redirectRegex:
         permanent: true
-        regex: "^https://www\\.example\\.com/(.*)"
-        replacement: "https://example.com/${1}"
+        regex: '^https://www\.example\.com/(.*)'
+        replacement: 'https://example.com/${1}'
   routers:
     site:
       rule: "Host(`example.com`)"

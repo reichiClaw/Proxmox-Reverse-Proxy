@@ -560,7 +560,7 @@ def _site_yaml_body(domain: str, upstream: str) -> str:
     Separate routers so ACME can issue for the apex even when www DNS is missing.
     www always 301-redirects to the apex (never serves the upstream itself).
     """
-    # Escape dots for Traefik redirectRegex.
+    # Single-quoted YAML so `\.` is valid; Traefik still sees escaped dots in the regex.
     dom_re = domain.replace(".", r"\.")
     return (
         f"# Managed by Gate — https://{domain}/ (page) ; https://www.{domain}/ → apex\n"
@@ -571,8 +571,8 @@ def _site_yaml_body(domain: str, upstream: str) -> str:
         "    site-www-to-apex:\n"
         "      redirectRegex:\n"
         "        permanent: true\n"
-        f'        regex: "^https://www\\.{dom_re}/(.*)"\n'
-        f'        replacement: "https://{domain}/${{1}}"\n'
+        f"        regex: '^https://www\\.{dom_re}/(.*)'\n"
+        f"        replacement: 'https://{domain}/${{1}}'\n"
         "  routers:\n"
         "    site:\n"
         f'      rule: "Host(`{domain}`)"\n'

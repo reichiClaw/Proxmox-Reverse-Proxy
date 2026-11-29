@@ -213,6 +213,7 @@ class TestServices:
         assert "site-www-to-apex:" in text
         assert "https://test.example.com/${1}" in text
         assert "redirectRegex:" in text
+        assert "site-www-to-apex" in text.split("site-www:")[1]
 
         # Wrong apex from repo template — repair host, keep custom upstream.
         SITE_YML.write_text(

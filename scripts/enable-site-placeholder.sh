@@ -72,7 +72,7 @@ if [[ -f "$SITE_YML" ]]; then
   fi
 fi
 
-# Escape dots for Traefik redirectRegex
+# Escape dots for Traefik redirectRegex (single-quoted YAML value).
 DOMAIN_RE="${DOMAIN//./\\.}"
 
 echo "==> Writing system site routes: apex page + www→apex redirect"
@@ -85,8 +85,8 @@ http:
     site-www-to-apex:
       redirectRegex:
         permanent: true
-        regex: "^https://www\\.${DOMAIN_RE}/(.*)"
-        replacement: "https://${DOMAIN}/\${1}"
+        regex: '^https://www\\.${DOMAIN_RE}/(.*)'
+        replacement: 'https://${DOMAIN}/\${1}'
   routers:
     site:
       rule: "Host(\`${DOMAIN}\`)"
