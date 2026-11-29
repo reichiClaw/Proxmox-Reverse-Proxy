@@ -52,9 +52,14 @@ for f in config/dynamic/pve.yml config/dynamic/middlewares.yml; do
   fi
 done
 
-echo "== fetch + checkout ${BRANCH} =="
-# Root often hits "dubious ownership" — always use the gate user for git.
+echo "== fix git ownership (root-owned .git breaks gate fetch) =="
+# Earlier root git commands leave .git/objects root-owned; gate then cannot fetch.
+chown -R gate:gate "$ROOT/.git"
+chown gate:gate "$ROOT" 2>/dev/null || true
+# Keep secrets readable only by gate after chown of config (done again after restore).
 git config --global --add safe.directory "$ROOT" 2>/dev/null || true
+
+echo "== fetch + checkout ${BRANCH} =="
 runuser -u gate -- git -C "$ROOT" fetch origin "$BRANCH"
 runuser -u gate -- git -C "$ROOT" checkout -B "$BRANCH" "origin/$BRANCH"
 
