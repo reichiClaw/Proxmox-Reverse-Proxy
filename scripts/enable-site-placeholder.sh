@@ -77,7 +77,8 @@ WWW_YML="$ROOT/config/dynamic/www.yml"
 WWW_TARGET="https://${DOMAIN}/"
 if [[ -f "$WWW_YML" ]]; then
   PREV_T="$(grep -E '^\s*replacement:' "$WWW_YML" | head -1 | sed -E "s/.*replacement:\s*'([^']+)'.*/\1/" | sed -E 's|/(\$\{?1\}?)$||' || true)"
-  if [[ -n "${PREV_T:-}" && "$PREV_T" == https://* ]]; then
+  # Keep a custom target only when it already points at this DOMAIN (never example.com templates).
+  if [[ -n "${PREV_T:-}" && "$PREV_T" == https://* && "$PREV_T" == *"://${DOMAIN}"* ]]; then
     WWW_TARGET="$PREV_T"
   fi
 fi
