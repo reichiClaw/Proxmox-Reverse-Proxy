@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import secrets
@@ -422,7 +423,9 @@ async def services_create(
         svc.upstream,
     )
     dns_note = _dns_ensure(svc.host)
-    result = publish_mod.verify_service(svc.name, run_probes=True)
+    result = await asyncio.to_thread(
+        publish_mod.verify_service, svc.name, run_probes=True
+    )
     kind = "ok" if result.ok else "error"
     _flash(
         request,
@@ -497,7 +500,9 @@ async def services_update(
         dns_note = _dns_ensure(svc.host)
         if old_host:
             dns_note += _dns_delete(old_host)
-    result = publish_mod.verify_service(svc.name, run_probes=True)
+    result = await asyncio.to_thread(
+        publish_mod.verify_service, svc.name, run_probes=True
+    )
     kind = "ok" if result.ok else "error"
     _flash(request, f"Updated {svc.public_url}. {result.message}{dns_note}", kind)
     return RedirectResponse(f"/services/{svc.name}/edit", status_code=303)
@@ -513,7 +518,9 @@ async def services_verify(
         return redir
     if not _check_csrf(request, csrf_token):
         return _csrf_reject(request, "/services")
-    result = publish_mod.verify_service(name, run_probes=True)
+    result = await asyncio.to_thread(
+        publish_mod.verify_service, name, run_probes=True
+    )
     kind = "ok" if result.ok else "error"
     _flash(request, result.message, kind)
     return RedirectResponse(f"/services/{name}/edit", status_code=303)
@@ -529,21 +536,24 @@ async def services_probe(
         return redir
     if not _check_csrf(request, csrf_token):
         return _csrf_reject(request, "/services")
-    result = publish_mod.verify_service(name, run_probes=True)
+    result = await asyncio.to_thread(
+        publish_mod.verify_service, name, run_probes=True
+    )
     parts = [result.message]
     if result.direct:
         d = result.direct
         parts.append(
             f"Direct: ok={d.get('ok')} HTTP={d.get('http_status')} "
-            f"{d.get('duration_ms')}ms {d.get('error') or ''}".strip()
+            f"{d.get('duration_ms')}ms {d.get('error') or d.get('detail') or ''}".strip()
         )
     if result.via:
         v = result.via
         parts.append(
             f"Via Traefik: ok={v.get('ok')} HTTP={v.get('http_status')} "
-            f"{v.get('duration_ms')}ms {v.get('error') or ''}".strip()
+            f"{v.get('duration_ms')}ms {v.get('error') or v.get('detail') or ''}".strip()
         )
-    kind = "ok" if result.ok and (result.direct or {}).get("ok") else "error"
+    # Takeover success is enough for green; probe detail is informational.
+    kind = "ok" if result.ok else "error"
     _flash(request, " | ".join(parts), kind)
     return RedirectResponse(f"/services/{name}/edit", status_code=303)
 

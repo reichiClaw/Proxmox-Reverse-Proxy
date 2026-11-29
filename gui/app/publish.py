@@ -144,28 +144,33 @@ def verify_service(
                 )
 
     if run_probes:
-        # PVE backend uses private CA — allow insecure direct TLS unless CA present
-        direct_verify = verify_backend_tls
-        if svc.name == "pve" or svc.upstream.startswith("https://"):
-            # Still try verified first; probe_direct reports TLS errors clearly.
-            pass
-        direct = probe.probe_direct(svc.upstream, verify_tls=direct_verify)
-        # If verified TLS failed for pve, retry with diagnose note
-        if (
-            not direct.ok
-            and direct.tls_ok is False
-            and svc.upstream.startswith("https://")
-        ):
-            insecure = probe.probe_direct(svc.upstream, verify_tls=False)
-            if insecure.ok:
-                insecure.detail = (
-                    (insecure.detail or "")
-                    + "; reachable with TLS verify disabled — check Traefik rootCAs/serverName"
-                ).strip("; ")
-                direct = insecure
+        # Probes must not run on the asyncio event loop (see main.py to_thread).
+        # Self-probe of this GUI (127.0.0.1:8080) would otherwise deadlock a
+        # single-worker uvicorn while the save handler waits for itself.
+        if probe.is_local_gate_upstream(svc.upstream):
+            # HTTP self-probe deadlocks single-worker uvicorn; TCP is enough.
+            direct = probe.probe_local_gate_listen(svc.upstream)
+        else:
+            direct_verify = verify_backend_tls
+            direct = probe.probe_direct(svc.upstream, verify_tls=direct_verify)
+            if (
+                not direct.ok
+                and direct.tls_ok is False
+                and svc.upstream.startswith("https://")
+            ):
+                insecure = probe.probe_direct(svc.upstream, verify_tls=False)
+                if insecure.ok:
+                    insecure.detail = (
+                        (insecure.detail or "")
+                        + "; reachable with TLS verify disabled — check Traefik rootCAs/serverName"
+                    ).strip("; ")
+                    direct = insecure
         via = None
-        if svc.host:
+        if svc.host and not probe.is_local_gate_upstream(svc.upstream):
             via = probe.probe_via_traefik(svc.host, path=svc.route_path or "/")
+        elif svc.host and probe.is_local_gate_upstream(svc.upstream):
+            # Via-Traefik would loop back into this process during save — skip.
+            via = probe.probe_skip_via_self(svc.host)
         result.direct = direct.to_dict()
         result.via = via.to_dict() if via else None
         statusstore.record_checked(
@@ -174,9 +179,12 @@ def verify_service(
             via=result.via,
         )
         if result.active_matched and direct.ok:
-            result.message += f" Direct probe HTTP {direct.http_status} in {direct.duration_ms}ms."
+            extra = direct.detail or f"HTTP {direct.http_status} in {direct.duration_ms}ms"
+            result.message += f" Direct: {extra}."
         elif result.active_matched and not direct.ok:
-            result.message += f" Config active, but direct probe failed: {direct.error}"
+            result.message += (
+                f" Übernahme OK — Erreichbarkeit (direct) fehlgeschlagen: {direct.error}"
+            )
 
     return result
 

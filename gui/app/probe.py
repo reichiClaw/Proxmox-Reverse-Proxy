@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import socket
 import ssl
 import time
@@ -42,6 +43,57 @@ def _tcp_connect(host: str, port: int, timeout: float) -> tuple[bool, str]:
             return True, ""
     except OSError as exc:
         return False, str(exc)
+
+
+def is_local_gate_upstream(upstream: str) -> bool:
+    """True when upstream points at this Gate GUI (loopback + GATE_PORT)."""
+    try:
+        parts = urlsplit(upstream.strip())
+    except ValueError:
+        return False
+    host = (parts.hostname or "").lower()
+    if host not in {"127.0.0.1", "localhost", "::1"}:
+        return False
+    gate_port = int(os.environ.get("GATE_PORT", "8080"))
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    return port == gate_port
+
+
+def probe_local_gate_listen(upstream: str, *, timeout: float = 2.0) -> ProbeResult:
+    """TCP-only check for the Gate GUI upstream (no HTTP self-request)."""
+    result = ProbeResult(
+        kind="direct",
+        ok=False,
+        target=upstream,
+        checked_at=_now(),
+        detail="HTTP self-probe skipped (this Gate process)",
+    )
+    try:
+        parts = urlsplit(upstream.strip())
+        host = parts.hostname or "127.0.0.1"
+        port = parts.port or int(os.environ.get("GATE_PORT", "8080"))
+    except ValueError as exc:
+        result.error = str(exc)
+        return result
+    t0 = time.perf_counter()
+    ok, err = _tcp_connect(host, port, timeout)
+    result.duration_ms = int((time.perf_counter() - t0) * 1000)
+    if ok:
+        result.ok = True
+        result.detail += "; TCP listen OK"
+    else:
+        result.error = f"Gate port not listening: {err}"
+    return result
+
+
+def probe_skip_via_self(public_host: str) -> ProbeResult:
+    return ProbeResult(
+        kind="via_traefik",
+        ok=True,
+        target=f"https://{public_host}/",
+        checked_at=_now(),
+        detail="via-Traefik skipped during save (would call back into this GUI)",
+    )
 
 
 def probe_direct(upstream: str, *, timeout: float = 5.0, verify_tls: bool = True) -> ProbeResult:

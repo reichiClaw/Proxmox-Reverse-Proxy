@@ -8,6 +8,39 @@ from gui.app import publish, runtime, statusstore, store
 from gui.app.paths import APPS_DIR, DYNAMIC_DIR, REVISION_YML, STATUS_FILE
 
 
+def test_local_gate_upstream_detection():
+    from gui.app import probe
+
+    assert probe.is_local_gate_upstream("http://127.0.0.1:8080")
+    assert probe.is_local_gate_upstream("http://localhost:8080/")
+    assert not probe.is_local_gate_upstream("http://10.0.0.4:8006")
+    assert not probe.is_local_gate_upstream("http://127.0.0.1:9999")
+
+
+def test_verify_skips_http_self_probe_for_gate(monkeypatch):
+    from gui.app.paths import APPS_DIR
+
+    (APPS_DIR / "gate.yml").write_text(
+        store._render_app_yaml(
+            "gate",
+            "test.example.com",
+            "http://127.0.0.1:8080",
+            allow_reserved=True,
+        ),
+        encoding="utf-8",
+    )
+    snap = runtime.RuntimeSnapshot(ok=True, fetched_at="now", api_url="x")
+    snap.services["gate"] = runtime.ActiveService(
+        name="gate", provider="file", upstream="http://127.0.0.1:8080", status="enabled"
+    )
+    with mock.patch.object(runtime, "fetch_runtime", return_value=snap):
+        with mock.patch.object(publish.probe, "_tcp_connect", return_value=(True, "")):
+            result = publish.verify_service("gate", run_probes=True)
+    assert result.ok
+    assert result.direct and result.direct["ok"]
+    assert "self-probe skipped" in (result.direct.get("detail") or "")
+
+
 def test_create_bumps_revision_and_keeps_0644():
     store.create_service("app1", "http://10.0.0.5:80")
     assert REVISION_YML.exists()
