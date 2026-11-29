@@ -53,6 +53,13 @@ install -d -m 0755 /usr/local/share/gate-site
 install -m 0644 "$ROOT/deploy/gate-site.html" /usr/local/share/gate-site/index.html
 install -m 0755 "$ROOT/deploy/gate-site.py" /usr/local/bin/gate-site.py
 install -m 0644 "$ROOT/deploy/gate-site.service" /etc/systemd/system/gate-site.service
+# Seed editable Settings HTML only when missing (never overwrite custom edits).
+if [[ ! -f "$ROOT/config/site-placeholder.html" ]]; then
+  install -m 0644 "$ROOT/deploy/gate-site.html" "$ROOT/config/site-placeholder.html"
+  echo "  seeded config/site-placeholder.html"
+else
+  echo "  keeping existing config/site-placeholder.html"
+fi
 systemctl daemon-reload
 systemctl enable --now gate-site.service
 systemctl restart gate-site.service

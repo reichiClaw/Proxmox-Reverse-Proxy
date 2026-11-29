@@ -14,8 +14,8 @@ ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
 PrivateDevices=true
-# Read-only access to the HTML template
-BindReadOnlyPaths=/usr/local/share/gate-site
+# Packaged default + editable HTML from Gate Settings (config/site-placeholder.html)
+BindReadOnlyPaths=/usr/local/share/gate-site /opt/gate/config
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 MemoryDenyWriteExecute=true
 

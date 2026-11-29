@@ -179,6 +179,29 @@ class TestServices:
         with pytest.raises(ValueError, match="reserved"):
             store.create_service("gate", "http://127.0.0.1:8080")
 
+    def test_site_placeholder_html_roundtrip(self):
+        from gui.app.paths import SITE_PLACEHOLDER_HTML
+
+        default = store.load_site_placeholder_html()
+        assert "<!DOCTYPE html>" in default
+        assert "rcserver" in default
+        assert 'viewBox="0 0 96 96"' in default  # inline SVG logo
+
+        custom = (
+            "<!DOCTYPE html><html><body><p id='x'>{{HOST}}</p></body></html>\n"
+        )
+        store.save_site_placeholder_html(custom)
+        assert SITE_PLACEHOLDER_HTML.exists()
+        assert store.load_site_placeholder_html() == custom
+
+        with pytest.raises(ValueError, match="full HTML"):
+            store.save_site_placeholder_html("just text")
+
+        store.reset_site_placeholder_html()
+        restored = store.load_site_placeholder_html()
+        assert "rcserver" in restored
+        assert "id='x'" not in restored
+
     def test_site_empty_upstream_restores_placeholder(self):
         from gui.app.paths import SITE_PLACEHOLDER_UPSTREAM, SITE_YML
 

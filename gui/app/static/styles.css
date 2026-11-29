@@ -208,7 +208,8 @@ input[type="text"],
 input[type="password"],
 input[type="email"],
 input[type="url"],
-input:not([type]) {
+input:not([type]),
+textarea {
   width: 100%;
   border: 1px solid var(--line);
   background: var(--surface-solid);
@@ -218,7 +219,20 @@ input:not([type]) {
   color: inherit;
 }
 
-input:focus {
+textarea {
+  resize: vertical;
+  min-height: 12rem;
+  line-height: 1.45;
+}
+
+textarea.code-area {
+  font-family: var(--mono);
+  font-size: 0.82rem;
+  tab-size: 2;
+}
+
+input:focus,
+textarea:focus {
   outline: 2px solid rgba(15, 110, 98, 0.35);
   border-color: var(--accent);
 }

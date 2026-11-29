@@ -223,6 +223,9 @@ EOF
     install -m 0644 /opt/gate/deploy/gate-site.html /usr/local/share/gate-site/index.html
     install -m 0755 /opt/gate/deploy/gate-site.py /usr/local/bin/gate-site.py
     install -m 0644 /opt/gate/deploy/gate-site.service /etc/systemd/system/gate-site.service
+    if [[ ! -f /opt/gate/config/site-placeholder.html ]]; then
+      install -m 0644 /opt/gate/deploy/gate-site.html /opt/gate/config/site-placeholder.html
+    fi
     rm -f /opt/gate/config/dynamic/apps/site.yml
     sed -i "s|url: \"http://.*\"|url: \"http://127.0.0.1:8100\"|" \
       /opt/gate/config/dynamic/site.yml

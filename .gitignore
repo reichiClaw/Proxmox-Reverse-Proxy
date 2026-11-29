@@ -2,6 +2,7 @@
 config/base.env
 config/gui.env
 config/cloudflare.env
+config/site-placeholder.html
 .venv/
 __pycache__/
 *.pyc

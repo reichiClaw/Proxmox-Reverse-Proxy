@@ -13,11 +13,15 @@ from .paths import (
     APPS_DIR,
     BASE_ENV,
     BASE_ENV_EXAMPLE,
+    CONFIG_DIR,
     DYNAMIC_DIR,
     GATE_YML,
     PVE_YML,
     REVISION_YML,
     SETTINGS_FILE,
+    SITE_PLACEHOLDER_DEFAULT,
+    SITE_PLACEHOLDER_HTML,
+    SITE_PLACEHOLDER_MAX_BYTES,
     SITE_PLACEHOLDER_UPSTREAM,
     SITE_YML,
     SYSTEM_ROUTE_NAMES,
@@ -309,6 +313,62 @@ def validate_domain(domain: str) -> str:
     if not DOMAIN_RE.match(domain):
         raise ValueError("Domain must be a valid DNS name like example.com")
     return domain
+
+
+def default_site_placeholder_html() -> str:
+    """Packaged default page (inline SVG logo). Prefer the real deploy file."""
+    # Prefer the live repo path (works even when GATE_REPO_ROOT is a test tmp).
+    candidates = (
+        Path(__file__).resolve().parents[2] / "deploy" / "gate-site.html",
+        SITE_PLACEHOLDER_DEFAULT,
+    )
+    for path in candidates:
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        if text.strip():
+            return text
+    return (
+        "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\" />"
+        "<title>{{HOST}}</title></head><body><h1>{{HOST}}</h1>"
+        "<p>Placeholder page · managed by Gate</p></body></html>\n"
+    )
+
+
+def load_site_placeholder_html() -> str:
+    if SITE_PLACEHOLDER_HTML.exists():
+        try:
+            text = SITE_PLACEHOLDER_HTML.read_text(encoding="utf-8")
+        except OSError:
+            text = ""
+        if text.strip():
+            return text
+    return default_site_placeholder_html()
+
+
+def save_site_placeholder_html(html: str) -> None:
+    text = (html or "").replace("\x00", "")
+    if len(text.encode("utf-8")) > SITE_PLACEHOLDER_MAX_BYTES:
+        raise ValueError(
+            f"Placeholder HTML is too large (max {SITE_PLACEHOLDER_MAX_BYTES // 1024} KiB)"
+        )
+    lowered = text.lstrip().lower()
+    if not (lowered.startswith("<!doctype html") or lowered.startswith("<html")):
+        raise ValueError(
+            "Placeholder must be a full HTML document (start with <!DOCTYPE html> or <html>)"
+        )
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    SITE_PLACEHOLDER_HTML.write_text(text, encoding="utf-8")
+    try:
+        os.chmod(SITE_PLACEHOLDER_HTML, 0o644)
+    except OSError:
+        pass
+
+
+def reset_site_placeholder_html() -> None:
+    """Restore the packaged default (writes config so gate-site picks it up)."""
+    save_site_placeholder_html(default_site_placeholder_html())
 
 
 def validate_email(email: str) -> str:

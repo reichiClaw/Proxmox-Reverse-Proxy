@@ -523,18 +523,21 @@ Notes:
 
 ### 8.5 Apex + www placeholder
 
-Until you publish a real homepage, Gate serves a small placeholder on the bare
-domain and `www`:
-
-`https://<DOMAIN>/` and `https://www.<DOMAIN>/` → `http://127.0.0.1:8100` (`gate-site`).
+Until you publish a real homepage, Gate serves a branded HTML placeholder on the
+bare domain (`gate-site` on `127.0.0.1:8100`). `www` is a separate system route
+that redirects to the apex.
 
 ```bash
 bash /opt/gate/scripts/enable-site-placeholder.sh
 ```
 
-Config lives at `config/dynamic/site.yml` (next to `pve.yml`). In the GUI it
-appears as system service **site** like pve/gate: apex + www hosts are fixed;
-only the upstream is editable. Rate-limited like whoami.
+The page (inline SVG logo, no uploads) is editable in **Settings → Apex
+placeholder page** and stored at `config/site-placeholder.html`. Changes apply
+on the next request without restarting `gate-site`.
+
+Config lives at `config/dynamic/site.yml` / `www.yml` (next to `pve.yml`). In
+the GUI they appear as system services **site** / **www**. Rate-limited like
+whoami.
 
 DNS: apex A/AAAA (or Cloudflare) and `www` CNAME to the gate.
 

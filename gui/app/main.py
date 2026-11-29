@@ -37,7 +37,10 @@ from .store import (
     get_service,
     list_services,
     load_settings,
+    load_site_placeholder_html,
+    reset_site_placeholder_html,
     save_settings,
+    save_site_placeholder_html,
     save_totp_secret,
     update_service,
 )
@@ -671,8 +674,48 @@ async def settings_get(request: Request):
     return TEMPLATES.TemplateResponse(
         request,
         "settings.html",
-        _ctx(request, title="Settings", totp_setup=totp_setup),
+        _ctx(
+            request,
+            title="Settings",
+            totp_setup=totp_setup,
+            site_placeholder_html=load_site_placeholder_html(),
+        ),
     )
+
+
+@app.post("/settings/site-placeholder")
+async def settings_site_placeholder_post(
+    request: Request,
+    html: Annotated[str, Form()] = "",
+    csrf_token: Annotated[str, Form()] = "",
+):
+    if redir := _require_login(request):
+        return redir
+    if not _check_csrf(request, csrf_token):
+        return _csrf_reject(request, "/settings")
+    try:
+        save_site_placeholder_html(html)
+    except ValueError as exc:
+        _flash(request, str(exc), "error")
+        return RedirectResponse("/settings", status_code=303)
+    logger.info("Site placeholder HTML saved (%s bytes)", len(html.encode("utf-8")))
+    _flash(request, "Apex placeholder page saved. Reload https://your-domain/ to preview.")
+    return RedirectResponse("/settings", status_code=303)
+
+
+@app.post("/settings/site-placeholder/reset")
+async def settings_site_placeholder_reset(
+    request: Request,
+    csrf_token: Annotated[str, Form()] = "",
+):
+    if redir := _require_login(request):
+        return redir
+    if not _check_csrf(request, csrf_token):
+        return _csrf_reject(request, "/settings")
+    reset_site_placeholder_html()
+    logger.info("Site placeholder HTML reset to packaged default")
+    _flash(request, "Apex placeholder restored to the packaged default.")
+    return RedirectResponse("/settings", status_code=303)
 
 
 @app.post("/settings/totp/start")

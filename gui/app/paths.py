@@ -21,6 +21,10 @@ MIDDLEWARES_YML = DYNAMIC_DIR / "middlewares.yml"
 SYSTEM_ROUTE_NAMES = frozenset({"pve", "gate", "site", "www"})
 # Built-in apex placeholder (gate-site.service). Empty site upstream → this.
 SITE_PLACEHOLDER_UPSTREAM = "http://127.0.0.1:8100"
+# Editable HTML served by gate-site (Settings textarea). Packaged default is deploy/gate-site.html.
+SITE_PLACEHOLDER_HTML = CONFIG_DIR / "site-placeholder.html"
+SITE_PLACEHOLDER_DEFAULT = REPO_ROOT / "deploy" / "gate-site.html"
+SITE_PLACEHOLDER_MAX_BYTES = 256 * 1024
 TEMPLATE_YML = APPS_DIR / "_template.yml.example"
 SETTINGS_FILE = CONFIG_DIR / "gui.env"
 # Outside Traefik's watched tree — revision/status/backups live here.

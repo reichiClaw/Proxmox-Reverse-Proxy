@@ -316,3 +316,47 @@ class TestSettingsPage:
             },
         )
         assert load_settings().domain == "new.example.org"
+
+    def test_site_placeholder_edit_and_reset(self, client):
+        do_setup(client)
+        page = client.get("/settings")
+        assert page.status_code == 200
+        assert "Apex placeholder page" in page.text
+        assert "rcserver" in page.text or "<!DOCTYPE html>" in page.text
+
+        token = get_csrf(client, "/settings")
+        custom = (
+            "<!DOCTYPE html><html><head><title>hi</title></head>"
+            "<body><h1>{{HOST}}</h1><p>custom rcserver mark</p></body></html>"
+        )
+        resp = client.post(
+            "/settings/site-placeholder",
+            data={"html": custom, "csrf_token": token},
+            follow_redirects=False,
+        )
+        assert resp.status_code == 303
+        from gui.app.paths import SITE_PLACEHOLDER_HTML
+        from gui.app.store import load_site_placeholder_html
+
+        assert SITE_PLACEHOLDER_HTML.exists()
+        assert "custom rcserver mark" in load_site_placeholder_html()
+
+        token = get_csrf(client, "/settings")
+        bad = client.post(
+            "/settings/site-placeholder",
+            data={"html": "not html at all", "csrf_token": token},
+            follow_redirects=True,
+        )
+        assert bad.status_code == 200
+        assert "full HTML document" in bad.text
+        assert "custom rcserver mark" in load_site_placeholder_html()
+
+        token = get_csrf(client, "/settings")
+        client.post(
+            "/settings/site-placeholder/reset",
+            data={"csrf_token": token},
+            follow_redirects=False,
+        )
+        restored = load_site_placeholder_html()
+        assert "rcserver" in restored
+        assert "custom rcserver mark" not in restored

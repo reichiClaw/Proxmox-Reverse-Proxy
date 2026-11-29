@@ -73,6 +73,34 @@
 
 <section class="page-head" style="margin-top: 2rem;">
   <div>
+    <h2>Apex placeholder page</h2>
+    <p class="lede">
+      HTML served at <code>https://{{ settings.domain }}/</code> while the <em>site</em> route uses the built-in placeholder.
+      Inline SVG logos and CSS are fine — no file uploads. Use <code>{% raw %}{{HOST}}{% endraw %}</code> for the request hostname.
+    </p>
+  </div>
+</section>
+
+<form method="post" action="/settings/site-placeholder" class="form-grid">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+  <label>
+    <span>Placeholder HTML</span>
+    <textarea name="html" class="code-area" rows="18" spellcheck="false" required>{{ site_placeholder_html }}</textarea>
+    <small>Stored in <code>config/site-placeholder.html</code>. Changes apply on the next request (no restart).</small>
+  </label>
+  <div class="form-actions">
+    <button class="btn primary" type="submit">Save placeholder</button>
+  </div>
+</form>
+<form method="post" action="/settings/site-placeholder/reset" class="form-grid" style="margin-top: -0.5rem;">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+  <div class="form-actions">
+    <button class="btn ghost" type="submit">Restore default page</button>
+  </div>
+</form>
+
+<section class="page-head" style="margin-top: 2rem;">
+  <div>
     <h2>Authenticator app (TOTP)</h2>
     <p class="lede">
       {% if settings.totp_enabled %}
