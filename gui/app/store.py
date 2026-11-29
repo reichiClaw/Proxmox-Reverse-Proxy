@@ -554,6 +554,73 @@ def _parse_service_doc(path: Path, source: str) -> Service | None:
     )
 
 
+def _site_yaml_body(domain: str, upstream: str) -> str:
+    """Top-level apex + www route (system, like pve/gate)."""
+    return (
+        f"# Managed by Gate — system route for https://{domain} and https://www.{domain}\n"
+        f"# Upstream {upstream} is the built-in HTML placeholder when it points at :8100.\n"
+        "\n"
+        "http:\n"
+        "  routers:\n"
+        "    site:\n"
+        f'      rule: "Host(`{domain}`) || Host(`www.{domain}`)"\n'
+        "      entryPoints:\n"
+        "        - websecure\n"
+        "      tls:\n"
+        "        certResolver: le\n"
+        "      service: site\n"
+        "      middlewares:\n"
+        "        - secured\n"
+        "\n"
+        "  services:\n"
+        "    site:\n"
+        "      loadBalancer:\n"
+        "        passHostHeader: true\n"
+        "        servers:\n"
+        f'          - url: "{upstream}"\n'
+    )
+
+
+def ensure_site_service() -> Service | None:
+    """Create or repair site.yml so apex/www always exist for the configured domain.
+
+    Keeps a custom upstream if one is already set; only (re)writes the Host rule
+    when the apex does not match Settings.domain, or creates the file when missing.
+
+    Does not call list_services/get_service (avoids recursion).
+    """
+    settings = load_settings()
+    domain = (settings.domain or "").strip().lower()
+    if not domain or not DOMAIN_RE.match(domain):
+        return None
+
+    DYNAMIC_DIR.mkdir(parents=True, exist_ok=True)
+    # Prefer top-level site.yml; drop legacy apps/site.yml duplicate.
+    legacy = APPS_DIR / "site.yml"
+    if SITE_YML.exists() and legacy.exists():
+        try:
+            legacy.unlink()
+        except OSError:
+            pass
+
+    if SITE_YML.exists():
+        svc = _parse_service_doc(SITE_YML, "system")
+        if svc is None:
+            _write_route_yaml(
+                SITE_YML, _site_yaml_body(domain, SITE_PLACEHOLDER_UPSTREAM)
+            )
+            return _parse_service_doc(SITE_YML, "system")
+        if svc.host == domain:
+            return svc
+        # Domain drifted (e.g. repo example.com after pull) — keep upstream.
+        upstream = resolve_site_upstream(svc.upstream)
+        _write_route_yaml(SITE_YML, _site_yaml_body(domain, upstream))
+        return _parse_service_doc(SITE_YML, "system")
+
+    _write_route_yaml(SITE_YML, _site_yaml_body(domain, SITE_PLACEHOLDER_UPSTREAM))
+    return _parse_service_doc(SITE_YML, "system")
+
+
 def list_services() -> list[Service]:
     items: list[Service] = []
     seen: set[str] = set()

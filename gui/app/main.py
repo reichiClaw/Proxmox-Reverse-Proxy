@@ -28,6 +28,7 @@ from .auth import (
 from .store import (
     create_service,
     delete_service,
+    ensure_site_service,
     get_service,
     list_services,
     load_settings,
@@ -363,6 +364,7 @@ async def logout(request: Request, csrf_token: Annotated[str, Form()] = ""):
 async def services_list(request: Request):
     if redir := _require_login(request):
         return redir
+    ensure_site_service()
     snap = runtime_mod.fetch_runtime()
     statuses = statusstore.all_statuses()
     rows = [publish_mod.service_view(s, statuses, snap) for s in list_services()]
@@ -439,6 +441,8 @@ async def services_create(
 async def services_edit(name: str, request: Request):
     if redir := _require_login(request):
         return redir
+    if name == "site":
+        ensure_site_service()
     svc = get_service(name)
     if svc is None:
         _flash(request, "Service not found.", "error")
@@ -465,6 +469,7 @@ async def services_update(
     name: str,
     request: Request,
     upstream: Annotated[str, Form()] = "",
+    site_mode: Annotated[str, Form()] = "",
     new_name: Annotated[str, Form()] = "",
     domain: Annotated[str, Form()] = "",
     subdomain: Annotated[str, Form()] = "",
@@ -475,8 +480,21 @@ async def services_update(
         return redir
     if not _check_csrf(request, csrf_token):
         return _csrf_reject(request, "/services")
+    if name == "site":
+        ensure_site_service()
     old = get_service(name)
     old_host = old.host if old else ""
+    # Site: explicit mode so browsers never block an empty URL field.
+    if name == "site" or (old and old.name == "site"):
+        if (site_mode or "").strip().lower() != "custom":
+            upstream = ""
+        elif not (upstream or "").strip():
+            _flash(
+                request,
+                "Custom mode needs an upstream URL, or switch to the built-in placeholder.",
+                "error",
+            )
+            return RedirectResponse(f"/services/{name}/edit", status_code=303)
     try:
         svc = update_service(
             name,

@@ -227,6 +227,36 @@ class TestStatusAndDiagnose:
         assert "http://10.0.0.5:80" in page.text
         assert "Speichern und prüfen" in page.text or "Save" in page.text
 
+    def test_site_placeholder_save_without_upstream(self, client):
+        from gui.app.paths import SITE_PLACEHOLDER_UPSTREAM, SITE_YML
+
+        do_setup(client)
+        page = client.get("/services")
+        assert "site" in page.text
+        assert "test.example.com" in page.text
+
+        edit = client.get("/services/site/edit")
+        assert edit.status_code == 200
+        assert 'name="site_mode"' in edit.text
+        assert "Built-in HTML placeholder" in edit.text
+        assert 'type="url"' not in edit.text or 'name="upstream"' in edit.text
+
+        token = get_csrf(client, "/services/site/edit")
+        resp = client.post(
+            "/services/site/edit",
+            data={
+                "site_mode": "placeholder",
+                "upstream": "",
+                "new_name": "site",
+                "csrf_token": token,
+            },
+            follow_redirects=False,
+        )
+        assert resp.status_code == 303
+        text = SITE_YML.read_text()
+        assert SITE_PLACEHOLDER_UPSTREAM in text
+        assert "Host(`test.example.com`)" in text
+
     def test_diagnose_page_and_download(self, client):
         do_setup(client)
         page = client.get("/diagnose")

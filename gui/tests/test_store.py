@@ -196,6 +196,33 @@ class TestServices:
         assert svc2.upstream == "http://10.2.0.9:8080"
         assert svc2.uses_placeholder is False
 
+    def test_ensure_site_creates_and_repairs_domain(self):
+        from gui.app.paths import SITE_PLACEHOLDER_UPSTREAM, SITE_YML
+
+        if SITE_YML.exists():
+            SITE_YML.unlink()
+        created = store.ensure_site_service()
+        assert created is not None
+        assert created.host == "test.example.com"
+        assert created.upstream == SITE_PLACEHOLDER_UPSTREAM
+        assert created.uses_placeholder is True
+        assert "Host(`test.example.com`)" in SITE_YML.read_text()
+        assert "Host(`www.test.example.com`)" in SITE_YML.read_text()
+
+        # Wrong apex from repo template — repair host, keep custom upstream.
+        SITE_YML.write_text(
+            'http:\n  routers:\n    site:\n'
+            '      rule: "Host(`example.com`) || Host(`www.example.com`)"\n'
+            "  services:\n    site:\n      loadBalancer:\n"
+            '        servers:\n          - url: "http://10.2.0.9:80"\n',
+            encoding="utf-8",
+        )
+        fixed = store.ensure_site_service()
+        assert fixed is not None
+        assert fixed.host == "test.example.com"
+        assert fixed.upstream == "http://10.2.0.9:80"
+        assert fixed.uses_placeholder is False
+
     def test_apex_host_does_not_yield_tld_domain(self):
         label, base = store.split_public_host(
             "test.example.com", known_domains=["test.example.com"]

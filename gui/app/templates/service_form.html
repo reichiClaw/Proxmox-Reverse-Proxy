@@ -65,7 +65,7 @@
 </section>
 {% endif %}
 
-<form method="post" class="form-grid">
+<form method="post" class="form-grid" {% if mode == 'edit' %}action="/services/{{ service.name }}/edit"{% else %}action="/services/new"{% endif %} novalidate>
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
   <label>
     <span>Name (route id)</span>
@@ -131,21 +131,51 @@
     <code id="host-preview">{% if service %}{{ service.public_url }}{% else %}https://name.{{ settings.domain }}{% endif %}</code>
   </label>
 
+  {% if service and service.name == 'site' %}
+  <label>
+    <span>Homepage</span>
+    <select name="site_mode" id="site-mode">
+      <option value="placeholder" {% if service.uses_placeholder %}selected{% endif %}>Built-in HTML placeholder page</option>
+      <option value="custom" {% if not service.uses_placeholder %}selected{% endif %}>Custom upstream (reverse proxy)</option>
+    </select>
+    <small>Placeholder serves a real HTML page on apex + www via <code>gate-site</code> (127.0.0.1:8100). Custom proxies to your own backend.</small>
+  </label>
+  <label id="site-upstream-label">
+    <span>Upstream URL (custom mode)</span>
+    <input name="upstream" id="site-upstream" type="text" inputmode="url" autocomplete="off"
+           placeholder="http://10.2.0.20:80"
+           value="{% if service.uses_placeholder %}{% else %}{{ service.upstream }}{% endif %}" />
+    <small>Only used when “Custom upstream” is selected. Not required for the placeholder.</small>
+  </label>
+  {% else %}
   <label>
     <span>Upstream URL</span>
-    {% if service and service.name == 'site' %}
-    <input name="upstream" type="url" placeholder="http://10.2.0.20:80 — leave empty for placeholder"
-           value="{% if service.uses_placeholder %}{% else %}{{ service.upstream }}{% endif %}" />
-    <small>Leave empty to serve the built-in placeholder. Enter a backend URL to reverse-proxy apex + www like a normal service. Clear the field and save to restore the placeholder.</small>
-    {% else %}
-    <input name="upstream" type="url" placeholder="http://10.10.10.20:3000" value="{{ service.upstream if service else '' }}" required />
+    <input name="upstream" type="text" inputmode="url" placeholder="http://10.10.10.20:3000" value="{{ service.upstream if service else '' }}" required />
     <small>Reachable from the Traefik LXC. For Proxmox use <code>https://10.0.0.4:8006</code> (verified via pve-root-ca).</small>
-    {% endif %}
   </label>
+  {% endif %}
 
   <div class="form-actions">
     <button class="btn primary" type="submit">{% if mode == 'create' %}Create &amp; verify{% else %}Save &amp; verify{% endif %}</button>
     <a class="btn ghost" href="/services">Cancel</a>
   </div>
 </form>
+{% if service and service.name == 'site' %}
+<script>
+(function () {
+  var mode = document.getElementById("site-mode");
+  var wrap = document.getElementById("site-upstream-label");
+  var input = document.getElementById("site-upstream");
+  if (!mode || !wrap || !input) return;
+  function sync() {
+    var custom = mode.value === "custom";
+    wrap.style.opacity = custom ? "1" : "0.55";
+    input.disabled = !custom;
+    if (!custom) input.value = "";
+  }
+  mode.addEventListener("change", sync);
+  sync();
+})();
+</script>
+{% endif %}
 {% endblock %}

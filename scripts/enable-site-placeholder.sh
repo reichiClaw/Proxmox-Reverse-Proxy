@@ -41,7 +41,6 @@ http:
       service: site
       middlewares:
         - secured
-        - whoami-ratelimit
 
   services:
     site:
