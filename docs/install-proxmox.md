@@ -521,49 +521,28 @@ Notes:
   `serverName` in the `pve-transport` block and keep the URL as you prefer.
 - After cluster CA renewal (`pvecm updatecerts`), re-copy `pve-root-ca.pem`.
 
-### 8.5 Temporary whoami backend (for smoke test)
+### 8.5 Public whoami smoke test
 
-The shipped `whoami.yml` points at `http://10.10.10.50:80`. For a quick test you can run whoami **inside the Gate LXC** with Docker, or use any HTTP service.
+The shipped route is `https://whoami.<DOMAIN>` → `http://127.0.0.1:8099` on the Gate LXC (`deploy/gate-whoami.py` + `gate-whoami.service`).
 
-Easiest without Docker — a tiny Python responder on localhost:
+Fresh installs with the Proxmox script enable this by default (`--no-whoami` to skip).
+
+On an existing Gate CT:
 
 ```bash
-cat >/usr/local/bin/gate-whoami.py <<'PY'
-#!/usr/bin/env python3
-from http.server import BaseHTTPRequestHandler, HTTPServer
-class H(BaseHTTPRequestHandler):
-    def do_GET(self):
-        body = f"whoami ok\nhost: {self.headers.get('Host')}\npath: {self.path}\n".encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "text/plain")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-    def log_message(self, *args): pass
-HTTPServer(("127.0.0.1", 8099), H).serve_forever()
-PY
-chmod +x /usr/local/bin/gate-whoami.py
-
-cat >/etc/systemd/system/gate-whoami.service <<'EOF'
-[Unit]
-Description=Tiny whoami for Gate smoke tests
-After=network.target
-[Service]
-ExecStart=/usr/local/bin/gate-whoami.py
-Restart=on-failure
-[Install]
-WantedBy=multi-user.target
-EOF
-
-systemctl enable --now gate-whoami.service
+bash /opt/gate/scripts/enable-whoami-smoke.sh
 ```
 
-Point the whoami route at it — edit `/opt/gate/config/dynamic/apps/whoami.yml`:
+Checks:
 
-```yaml
-servers:
-  - url: "http://127.0.0.1:8099"
+```bash
+curl -fsS http://127.0.0.1:8099/
+curl -ksS --resolve whoami.<DOMAIN>:443:127.0.0.1 https://whoami.<DOMAIN>/
+# From the internet / browser:
+# https://whoami.<DOMAIN>/  → body starts with "whoami ok"
 ```
+
+Ensure DNS for `whoami.<DOMAIN>` points at the gate (Cloudflare CNAME via Gate Settings if configured).
 
 ---
 

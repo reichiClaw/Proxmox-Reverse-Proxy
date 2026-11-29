@@ -1,6 +1,7 @@
-# Smoke-test route. Point upstream at any whoami instance on the services net,
-# or replace the URL after you deploy one.
-# https://whoami.example.com
+# Public smoke-test route.
+# Backend: gate-whoami.service on the Gate LXC (127.0.0.1:8099).
+# Install/enable: bash /opt/gate/scripts/enable-whoami-smoke.sh
+# https://whoami.example.com → http://127.0.0.1:8099
 
 http:
   routers:
@@ -19,4 +20,4 @@ http:
       loadBalancer:
         passHostHeader: true
         servers:
-          - url: "http://10.10.10.50:80"
+          - url: "http://127.0.0.1:8099"

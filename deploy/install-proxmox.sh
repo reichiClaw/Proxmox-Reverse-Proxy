@@ -204,34 +204,9 @@ EOF
 
   if [[ "$WITH_WHOAMI" -eq 1 ]]; then
     log "Installing whoami smoke-test service (127.0.0.1:8099)"
-    cat >/usr/local/bin/gate-whoami.py <<'PY'
-#!/usr/bin/env python3
-from http.server import BaseHTTPRequestHandler, HTTPServer
-class H(BaseHTTPRequestHandler):
-    def do_GET(self):
-        body = f"whoami ok\nhost: {self.headers.get('Host')}\npath: {self.path}\n".encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "text/plain")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-    def log_message(self, *args): pass
-HTTPServer(("127.0.0.1", 8099), H).serve_forever()
-PY
-    chmod +x /usr/local/bin/gate-whoami.py
-    cat >/etc/systemd/system/gate-whoami.service <<'EOF'
-[Unit]
-Description=Tiny whoami for Gate smoke tests
-After=network.target
-[Service]
-ExecStart=/usr/local/bin/gate-whoami.py
-Restart=on-failure
-DynamicUser=true
-NoNewPrivileges=true
-ProtectSystem=strict
-[Install]
-WantedBy=multi-user.target
-EOF
+    install -m 0755 /opt/gate/deploy/gate-whoami.py /usr/local/bin/gate-whoami.py
+    install -m 0644 /opt/gate/deploy/gate-whoami.service /etc/systemd/system/gate-whoami.service
+    # Template already points at 127.0.0.1:8099; ensure after domain sed.
     sed -i "s|url: \"http://.*\"|url: \"http://127.0.0.1:8099\"|" \
       /opt/gate/config/dynamic/apps/whoami.yml
   else
