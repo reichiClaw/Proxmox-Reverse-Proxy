@@ -521,9 +521,11 @@ Notes:
   `serverName` in the `pve-transport` block and keep the URL as you prefer.
 - After cluster CA renewal (`pvecm updatecerts`), re-copy `pve-root-ca.pem`.
 
-### 8.5 Public whoami smoke test
+### 8.5 Public whoami / IP smoke test
 
 The shipped route is `https://whoami.<DOMAIN>` → `http://127.0.0.1:8099` on the Gate LXC (`deploy/gate-whoami.py` + `gate-whoami.service`).
+
+The responder prints the caller **IP** (from Traefik `X-Forwarded-For`), host, proto, and a few headers. Use `?format=json` for JSON. The route uses middleware `whoami-ratelimit` (5/s average, burst 20) plus `secured`.
 
 Fresh installs with the Proxmox script enable this by default (`--no-whoami` to skip).
 
@@ -537,9 +539,10 @@ Checks:
 
 ```bash
 curl -fsS http://127.0.0.1:8099/
+curl -fsS 'http://127.0.0.1:8099/?format=json'
 curl -ksS --resolve whoami.<DOMAIN>:443:127.0.0.1 https://whoami.<DOMAIN>/
 # From the internet / browser:
-# https://whoami.<DOMAIN>/  → body starts with "whoami ok"
+# https://whoami.<DOMAIN>/  → ip: <your public IP>
 ```
 
 Ensure DNS for `whoami.<DOMAIN>` points at the gate (Cloudflare CNAME via Gate Settings if configured).

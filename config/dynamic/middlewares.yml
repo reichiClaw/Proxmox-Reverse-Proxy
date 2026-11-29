@@ -51,6 +51,14 @@ http:
         burst: 30
         period: 1s
 
+    # Public whoami / IP-echo smoke test — keep abuse low.
+    # Counts the direct TCP peer (Cloudflare orange-cloud → CF edge IP).
+    whoami-ratelimit:
+      rateLimit:
+        average: 5
+        burst: 20
+        period: 1s
+
     # The Gate admin GUI only receives small HTML forms — cap request bodies.
     gate-buffering:
       buffering:

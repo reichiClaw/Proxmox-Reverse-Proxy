@@ -23,7 +23,7 @@ systemctl is-active gate-whoami.service
 WHOAMI_YML="$ROOT/config/dynamic/apps/whoami.yml"
 mkdir -p "$(dirname "$WHOAMI_YML")"
 
-echo "==> Writing whoami route for whoami.${DOMAIN} → http://127.0.0.1:8099"
+echo "==> Writing whoami route for whoami.${DOMAIN} → http://127.0.0.1:8099 (rate-limited)"
 cat >"$WHOAMI_YML" <<EOF
 # Managed by scripts/enable-whoami-smoke.sh
 # https://whoami.${DOMAIN} → http://127.0.0.1:8099
@@ -39,6 +39,7 @@ http:
       service: whoami
       middlewares:
         - secured
+        - whoami-ratelimit
 
   services:
     whoami:
@@ -50,8 +51,14 @@ EOF
 chmod 0644 "$WHOAMI_YML"
 chown gate:gate "$WHOAMI_YML" 2>/dev/null || true
 
+# Ensure middleware definition is present (repo middlewares.yml may already have it)
+if ! grep -q 'whoami-ratelimit:' "$ROOT/config/dynamic/middlewares.yml" 2>/dev/null; then
+  echo "WARNING: whoami-ratelimit missing from middlewares.yml — pull latest repo."
+fi
+
 # Nudge Traefik file watcher (valid middleware stub — not empty http:{})
 REV="$ROOT/config/dynamic/gate-revision.yml"
+TS="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 cat >"$REV" <<EOF
 # Auto-updated by enable-whoami-smoke.sh
 http:
@@ -59,19 +66,28 @@ http:
     gate-rev:
       headers:
         customRequestHeaders:
-          X-Gate-Rev: "whoami-smoke"
+          X-Gate-Rev: "${TS}"
 EOF
 chmod 0644 "$REV"
+
+systemctl restart gate-whoami.service
+sleep 1
 
 echo "==> Local backend"
 curl -fsS --connect-timeout 2 http://127.0.0.1:8099/ | head
 echo
+echo "==> JSON"
+curl -fsS --connect-timeout 2 'http://127.0.0.1:8099/?format=json' | head
+echo
 echo "==> Via Traefik (may need DNS / ACME)"
 curl -ksS --connect-timeout 5 --max-time 20 \
   --resolve "whoami.${DOMAIN}:443:127.0.0.1" \
+  -H "X-Forwarded-For: 203.0.113.50" \
   -w "\nHTTP=%{http_code}\n" \
-  "https://whoami.${DOMAIN}/" | head -20
+  "https://whoami.${DOMAIN}/" | head -25
 
 echo
 echo "Public URL: https://whoami.${DOMAIN}/"
+echo "JSON:       https://whoami.${DOMAIN}/?format=json"
 echo "Ensure DNS (Cloudflare/CNAME) points whoami.${DOMAIN} at the gate."
+echo "Rate limit: whoami-ratelimit (5/s avg, burst 20) on the Traefik route."
