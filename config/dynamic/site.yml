@@ -1,8 +1,8 @@
 # Apex + www placeholder until a real homepage is configured.
 # Backend: gate-site.service on 127.0.0.1:8100
 # Enable: bash /opt/gate/scripts/enable-site-placeholder.sh
+# Serves real HTML from gate-site (127.0.0.1:8100) until a custom upstream is set.
 # Fixed system route (like pve / gate): Host(apex) || Host(www.apex)
-# https://example.com and https://www.example.com
 
 http:
   routers:
