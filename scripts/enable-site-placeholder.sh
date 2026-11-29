@@ -119,8 +119,10 @@ http:
         servers:
           - url: "${UPSTREAM}"
 EOF
+# Traefik must read every dynamic/*.yml — never leave 0600 here.
 chmod 0644 "$SITE_YML"
 chown gate:gate "$SITE_YML" 2>/dev/null || true
+echo "  site.yml -> Host(\`${DOMAIN}\`) upstream=${UPSTREAM} mode=$(stat -c '%a' "$SITE_YML" 2>/dev/null || echo '?')"
 
 cat >"$WWW_YML" <<EOF
 # Managed by scripts/enable-site-placeholder.sh — www → apex redirect
@@ -146,7 +148,10 @@ http:
 EOF
 chmod 0644 "$WWW_YML"
 chown gate:gate "$WWW_YML" 2>/dev/null || true
-rm -f "$ROOT/config/dynamic/apps/www.yml"
+rm -f "$ROOT/config/dynamic/apps/www.yml" "$ROOT/config/dynamic/apps/site.yml"
+
+# Ensure every dynamic YAML is Traefik-readable (0600 breaks the file provider).
+find "$ROOT/config/dynamic" -type f -name '*.yml' -exec chmod 0644 {} + 2>/dev/null || true
 
 if [[ "${NEED_TRAEFIK_RESTART:-0}" == "1" ]]; then
   echo "==> Restarting Traefik (ACME email changed)"
@@ -179,12 +184,19 @@ elif [[ -d /etc/traefik/dynamic ]]; then
   echo "WARN: /etc/traefik/dynamic is a real directory (not symlink to $ROOT/config/dynamic)"
   echo "      Copying site.yml into Traefik's tree so the router loads."
   install -m 0644 "$SITE_YML" /etc/traefik/dynamic/site.yml
+  install -m 0644 "$WWW_YML" /etc/traefik/dynamic/www.yml
   if [[ -f "$REV" ]]; then
     install -m 0644 "$REV" /etc/traefik/dynamic/gate-revision.yml
   fi
 else
   echo "WARN: /etc/traefik/dynamic missing"
 fi
+
+site_router_loaded() {
+  curl -fsS --connect-timeout 2 http://127.0.0.1:8090/api/http/routers 2>/dev/null \
+    | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if any((r.get("name") or "").startswith("site@") for r in d) else 1)' \
+    2>/dev/null
+}
 
 echo "==> Traefik routers (API)"
 if curl -fsS --connect-timeout 2 http://127.0.0.1:8090/api/http/routers >/tmp/gate-routers.json 2>/dev/null; then
@@ -193,18 +205,32 @@ import json, sys
 from pathlib import Path
 domain = sys.argv[1]
 data = json.loads(Path("/tmp/gate-routers.json").read_text())
-found = False
+site = [r for r in data if (r.get("name") or "").startswith("site@")]
+if site:
+    for r in site:
+        print(f"  {r.get('name')}: {r.get('rule')} status={r.get('status')}")
+else:
+    print("  ERROR: site@file missing — Traefik has not loaded config/dynamic/site.yml")
 for r in sorted(data, key=lambda x: x.get("name") or ""):
     rule = r.get("rule") or ""
     name = r.get("name") or ""
-    if domain in rule or name.startswith("site@"):
+    if domain in rule and not name.startswith("site@"):
         print(f"  {name}: {rule} status={r.get('status')}")
-        found = True
-if not found:
-    print(f"  (no router mentioning {domain} / site — Traefik has not loaded site.yml)")
 PY
+  if ! site_router_loaded; then
+    echo "==> site@file still missing — restarting Traefik to force reload"
+    systemctl restart traefik.service
+    sleep 3
+    if site_router_loaded; then
+      echo "  ok: site@file loaded after Traefik restart"
+    else
+      echo "  STILL missing. Check: ls -la $SITE_YML; journalctl -u traefik -n 80 --no-pager | grep -iE 'site|error|permission'"
+    fi
+  fi
 else
   echo "  Traefik API 127.0.0.1:8090 unreachable — restart traefik after updating traefik.yml"
+  systemctl restart traefik.service || true
+  sleep 2
 fi
 
 echo "==> ACME certs covering ${DOMAIN}"
