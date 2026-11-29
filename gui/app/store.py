@@ -18,6 +18,7 @@ from .paths import (
     PVE_YML,
     REVISION_YML,
     SETTINGS_FILE,
+    SITE_YML,
     SYSTEM_ROUTE_NAMES,
     TRAEFIK_YML,
 )
@@ -48,6 +49,35 @@ STAGING_CA = "https://acme-staging-v02.api.letsencrypt.org/directory"
 PROD_CA = "https://acme-v02.api.letsencrypt.org/directory"
 
 
+def split_public_host(host: str, known_domains: list[str] | None = None) -> tuple[str, str]:
+    """Split ``host`` into (subdomain_label, registrable_domain).
+
+    Apex hosts that equal a configured domain (e.g. ``rcserver.io``) return
+    ``("", "rcserver.io")`` — never the bogus domain ``"io"``.
+    """
+    host = (host or "").strip().lower().rstrip(".")
+    if not host:
+        return "", ""
+    known = list(known_domains) if known_domains is not None else []
+    if not known:
+        try:
+            known = load_settings().allowed_domains
+        except Exception:  # noqa: BLE001 — parse-time / tests without full settings
+            known = []
+    if host in known:
+        return "", host
+    for domain in sorted(known, key=len, reverse=True):
+        suffix = "." + domain
+        if host.endswith(suffix):
+            rest = host[: -len(suffix)]
+            # Path-style multi-label left side: keep first label as subdomain id.
+            return (rest.split(".", 1)[0] if rest else ""), domain
+    parts = host.split(".")
+    if len(parts) <= 2:
+        return "", host
+    return parts[0], ".".join(parts[1:])
+
+
 @dataclass
 class Service:
     name: str
@@ -59,14 +89,16 @@ class Service:
     tls: bool = True
     # URL path prefix (e.g. "/webhook"); empty means the whole host.
     route_path: str = ""
-    # First DNS label of the public host; defaults to ``name``.
+    # First DNS label of the public host; empty string = apex (no subdomain).
     # Set differently to attach a path route onto another service's host
     # (e.g. name=gotify-webhook, subdomain=gotify, route_path=/webhook).
     subdomain: str = ""
 
     def __post_init__(self) -> None:
-        if not self.subdomain and self.host:
-            self.subdomain = self.host.split(".", 1)[0]
+        # Empty subdomain means "derive from host" (apex → still empty).
+        if self.host and not self.subdomain:
+            label, _ = split_public_host(self.host)
+            object.__setattr__(self, "subdomain", label)
 
     @property
     def public_url(self) -> str:
@@ -76,8 +108,9 @@ class Service:
 
     @property
     def domain(self) -> str:
-        """Domain part of the host (host minus the first label)."""
-        return self.host.split(".", 1)[1] if "." in self.host else ""
+        """Registrable domain (apex), never a TLD fragment like ``io``."""
+        _, base = split_public_host(self.host)
+        return base
 
 
 @dataclass
@@ -472,8 +505,11 @@ def _parse_service_doc(path: Path, source: str) -> Service | None:
     router_name = stem if stem in routers else next(iter(routers))
     router = routers[router_name] or {}
     rule = router.get("rule") or ""
-    host_match = HOST_RE.search(rule)
-    host = host_match.group(1) if host_match else ""
+    hosts = HOST_RE.findall(rule)
+    # Prefer apex over www when the rule is Host(apex) || Host(www.apex).
+    host = ""
+    if hosts:
+        host = next((h for h in hosts if not str(h).startswith("www.")), hosts[0])
     path_match = PATH_PREFIX_RE.search(rule)
     route_path = path_match.group(1) if path_match else ""
 
@@ -485,7 +521,7 @@ def _parse_service_doc(path: Path, source: str) -> Service | None:
     tls = bool(router.get("tls"))
 
     name = stem if source == "app" else router_name
-    subdomain = host.split(".", 1)[0] if host else name
+    label, _ = split_public_host(host)
     return Service(
         name=name,
         host=host,
@@ -495,23 +531,31 @@ def _parse_service_doc(path: Path, source: str) -> Service | None:
         path=path,
         tls=tls,
         route_path=route_path,
-        subdomain=subdomain,
+        subdomain=label,
     )
 
 
 def list_services() -> list[Service]:
     items: list[Service] = []
+    seen: set[str] = set()
     if APPS_DIR.exists():
         for path in sorted(APPS_DIR.glob("*.yml")):
             # gate.yml is the admin UI route — fixed system entry like pve.
+            # Skip legacy apps/site.yml if top-level site.yml exists.
+            if path.stem == "site" and SITE_YML.exists():
+                continue
             source = "system" if path.stem in SYSTEM_ROUTE_NAMES else "app"
             svc = _parse_service_doc(path, source)
-            if svc:
+            if svc and svc.name not in seen:
                 items.append(svc)
-    if PVE_YML.exists():
-        svc = _parse_service_doc(PVE_YML, "system")
-        if svc:
+                seen.add(svc.name)
+    for path, source in ((PVE_YML, "system"), (SITE_YML, "system")):
+        if not path.exists():
+            continue
+        svc = _parse_service_doc(path, source)
+        if svc and svc.name not in seen:
             items.append(svc)
+            seen.add(svc.name)
     # system services first, then apps alpha
     items.sort(key=lambda s: (0 if s.source == "system" else 1, s.name))
     return items
@@ -809,6 +853,8 @@ def _rewrite_all_hosts(old_domain: str, new_domain: str) -> None:
         paths.extend(p for p in APPS_DIR.glob("*.yml") if not p.name.startswith("_"))
     if PVE_YML.exists():
         paths.append(PVE_YML)
+    if SITE_YML.exists():
+        paths.append(SITE_YML)
     for path in paths:
         _rewrite_host_in_file(path, old_domain, new_domain)
 

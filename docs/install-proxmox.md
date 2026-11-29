@@ -532,8 +532,9 @@ domain and `www`:
 bash /opt/gate/scripts/enable-site-placeholder.sh
 ```
 
-In the GUI the route appears as system service **site** (hosts fixed; change
-upstream when you point apex/www at a real web server). Rate-limited like whoami.
+Config lives at `config/dynamic/site.yml` (next to `pve.yml`). In the GUI it
+appears as system service **site** like pve/gate: apex + www hosts are fixed;
+only the upstream is editable. Rate-limited like whoami.
 
 DNS: apex A/AAAA (or Cloudflare) and `www` CNAME to the gate.
 

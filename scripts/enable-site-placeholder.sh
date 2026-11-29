@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Publish a placeholder on the apex domain and www.<DOMAIN>.
+# Publish a fixed system placeholder on the apex domain and www.<DOMAIN>.
+# Same class of route as pve/gate: not deletable; only upstream is editable.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -19,11 +20,14 @@ systemctl enable --now gate-site.service
 systemctl restart gate-site.service
 systemctl is-active gate-site.service
 
-SITE_YML="$ROOT/config/dynamic/apps/site.yml"
-mkdir -p "$(dirname "$SITE_YML")"
-echo "==> Writing site route for ${DOMAIN} + www.${DOMAIN}"
+# Top-level next to pve.yml (not under apps/)
+SITE_YML="$ROOT/config/dynamic/site.yml"
+# Remove legacy apps/site.yml so it does not duplicate / confuse the GUI
+rm -f "$ROOT/config/dynamic/apps/site.yml"
+
+echo "==> Writing system site route for ${DOMAIN} + www.${DOMAIN}"
 cat >"$SITE_YML" <<EOF
-# Managed by scripts/enable-site-placeholder.sh
+# Managed by scripts/enable-site-placeholder.sh — system route (like pve/gate)
 # https://${DOMAIN} and https://www.${DOMAIN} → http://127.0.0.1:8100
 
 http:
@@ -77,6 +81,6 @@ curl -ksS --connect-timeout 5 --max-time 20 \
   "https://www.${DOMAIN}/" | head -8
 
 echo
+echo "GUI: Services → site (system / fixed apex+www)"
 echo "Public: https://${DOMAIN}/  and  https://www.${DOMAIN}/"
-echo "DNS: apex A/AAAA (or Cloudflare) + www CNAME to the gate."
-echo "Replace later: change upstream in Gate GUI (system service 'site') or delete when you publish a real homepage."
+echo "DNS: apex A/AAAA + www CNAME to the gate."

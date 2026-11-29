@@ -12,6 +12,7 @@ TRAEFIK_YML = CONFIG_DIR / "traefik.yml"
 DYNAMIC_DIR = CONFIG_DIR / "dynamic"
 APPS_DIR = DYNAMIC_DIR / "apps"
 PVE_YML = DYNAMIC_DIR / "pve.yml"
+SITE_YML = DYNAMIC_DIR / "site.yml"
 # Admin GUI route — lives under apps/ but is treated as a system service.
 GATE_YML = APPS_DIR / "gate.yml"
 MIDDLEWARES_YML = DYNAMIC_DIR / "middlewares.yml"

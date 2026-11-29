@@ -100,7 +100,7 @@
       {% for d in settings.allowed_domains %}
       <option value="{{ d }}" {% if d == current %}selected{% endif %}>{{ d }}</option>
       {% endfor %}
-      {% if service and service.domain and service.domain not in settings.allowed_domains %}
+      {% if service and service.domain and service.domain not in settings.allowed_domains and '.' in service.domain %}
       <option value="{{ service.domain }}" selected>{{ service.domain }} (no longer configured)</option>
       {% endif %}
     </select>
