@@ -1,10 +1,16 @@
-# Apex + www placeholder until a real homepage is configured.
+# Apex page + www → apex redirect.
 # Backend: gate-site.service on 127.0.0.1:8100
 # Enable: bash /opt/gate/scripts/enable-site-placeholder.sh
 # Serves real HTML from gate-site (127.0.0.1:8100) until a custom upstream is set.
-# Fixed system route (like pve / gate): Host(apex) || Host(www.apex)
+# Fixed system route (like pve / gate): Host(apex); www permanently redirects.
 
 http:
+  middlewares:
+    site-www-to-apex:
+      redirectRegex:
+        permanent: true
+        regex: "^https://www\\.example\\.com/(.*)"
+        replacement: "https://example.com/${1}"
   routers:
     site:
       rule: "Host(`example.com`)"
@@ -23,7 +29,7 @@ http:
         certResolver: le
       service: site
       middlewares:
-        - secured
+        - site-www-to-apex
 
   services:
     site:

@@ -210,6 +210,9 @@ class TestServices:
         assert 'rule: "Host(`test.example.com`)"' in text
         assert 'rule: "Host(`www.test.example.com`)"' in text
         assert "site-www:" in text
+        assert "site-www-to-apex:" in text
+        assert "https://test.example.com/${1}" in text
+        assert "redirectRegex:" in text
 
         # Wrong apex from repo template — repair host, keep custom upstream.
         SITE_YML.write_text(

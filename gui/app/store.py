@@ -555,16 +555,24 @@ def _parse_service_doc(path: Path, source: str) -> Service | None:
 
 
 def _site_yaml_body(domain: str, upstream: str) -> str:
-    """Top-level apex + www routes (system, like pve/gate).
+    """Top-level apex page + www→apex redirect (system, like pve/gate).
 
     Separate routers so ACME can issue for the apex even when www DNS is missing.
+    www always 301-redirects to the apex (never serves the upstream itself).
     """
+    # Escape dots for Traefik redirectRegex.
+    dom_re = domain.replace(".", r"\.")
     return (
-        f"# Managed by Gate — system route for https://{domain} and https://www.{domain}\n"
+        f"# Managed by Gate — https://{domain}/ (page) ; https://www.{domain}/ → apex\n"
         f"# Upstream {upstream} is the built-in HTML placeholder when it points at :8100.\n"
-        "# Apex and www are separate routers so each gets its own ACME cert.\n"
         "\n"
         "http:\n"
+        "  middlewares:\n"
+        "    site-www-to-apex:\n"
+        "      redirectRegex:\n"
+        "        permanent: true\n"
+        f'        regex: "^https://www\\.{dom_re}/(.*)"\n'
+        f'        replacement: "https://{domain}/${{1}}"\n'
         "  routers:\n"
         "    site:\n"
         f'      rule: "Host(`{domain}`)"\n'
@@ -583,7 +591,7 @@ def _site_yaml_body(domain: str, upstream: str) -> str:
         "        certResolver: le\n"
         "      service: site\n"
         "      middlewares:\n"
-        "        - secured\n"
+        "        - site-www-to-apex\n"
         "\n"
         "  services:\n"
         "    site:\n"

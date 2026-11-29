@@ -72,12 +72,21 @@ if [[ -f "$SITE_YML" ]]; then
   fi
 fi
 
-echo "==> Writing system site routes for ${DOMAIN} and www.${DOMAIN} (separate ACME)"
+# Escape dots for Traefik redirectRegex
+DOMAIN_RE="${DOMAIN//./\\.}"
+
+echo "==> Writing system site routes: apex page + www→apex redirect"
 cat >"$SITE_YML" <<EOF
 # Managed by scripts/enable-site-placeholder.sh — system route (like pve/gate)
-# Separate routers so apex can get a cert even if www DNS is missing.
+# Apex serves the page; www permanently redirects to apex.
 
 http:
+  middlewares:
+    site-www-to-apex:
+      redirectRegex:
+        permanent: true
+        regex: "^https://www\\.${DOMAIN_RE}/(.*)"
+        replacement: "https://${DOMAIN}/\${1}"
   routers:
     site:
       rule: "Host(\`${DOMAIN}\`)"
@@ -96,7 +105,7 @@ http:
         certResolver: le
       service: site
       middlewares:
-        - secured
+        - site-www-to-apex
 
   services:
     site:
