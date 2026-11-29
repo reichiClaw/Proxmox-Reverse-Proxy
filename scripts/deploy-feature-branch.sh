@@ -61,6 +61,10 @@ echo "== fetch + checkout ${BRANCH} =="
 # Explicit refspec: some checkouts only update FETCH_HEAD and never create origin/<branch>.
 runuser -u gate -- git -C "$ROOT" fetch origin \
   "+refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}"
+# Live enable script often leaves a dirty apps/site.yml that blocks checkout.
+runuser -u gate -- git -C "$ROOT" stash push -u -m "pre-deploy-site" -- \
+  config/dynamic/apps/site.yml config/dynamic/site.yml 2>/dev/null || true
+rm -f "$ROOT/config/dynamic/apps/site.yml"
 if runuser -u gate -- git -C "$ROOT" rev-parse --verify "origin/${BRANCH}" >/dev/null 2>&1; then
   runuser -u gate -- git -C "$ROOT" checkout -B "$BRANCH" "origin/${BRANCH}"
 else
