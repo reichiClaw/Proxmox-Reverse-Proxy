@@ -86,32 +86,13 @@ fi
 
 echo "==> Traefik routers (API)"
 if curl -fsS --connect-timeout 2 http://127.0.0.1:8090/api/http/routers >/tmp/gate-routers.json 2>/dev/null; then
-  python3 - <<'PY' || true
-import json
-from pathlib import Path
-data = json.loads(Path("/tmp/gate-routers.json").read_text())
-hits = [r for r in data if "site" in str(r.get("name","")).lower() or "rcserver" in str(r.get("rule","")).lower() or "Host(`" in str(r.get("rule",""))]
-for r in data:
-    rule = r.get("rule") or ""
-    name = r.get("name") or ""
-    if "site" in name.lower() or (DOMAIN := "") or True:
-        pass
-for r in sorted(data, key=lambda x: x.get("name") or ""):
-    name = r.get("name") or ""
-    rule = r.get("rule") or ""
-    if "site@" in name or name.startswith("site@") or name == "site" or "Host(`" in rule and "www." in rule:
-        print(f"  {name}: {rule} status={r.get('status')} provider={r.get('provider')}")
-# Also show any router whose rule mentions the apex without a subdomain label left of domain — printed above filter may miss; dump Host rules containing domain from env via file
-PY
-  # Show routers that mention this domain
-  grep -oE '"name":"[^"]*site[^"]*"|"rule":"Host\(`[^`]+`\)[^"]*"' /tmp/gate-routers.json | head -40 || true
   python3 - "$DOMAIN" <<'PY' || true
 import json, sys
 from pathlib import Path
 domain = sys.argv[1]
 data = json.loads(Path("/tmp/gate-routers.json").read_text())
 found = False
-for r in data:
+for r in sorted(data, key=lambda x: x.get("name") or ""):
     rule = r.get("rule") or ""
     name = r.get("name") or ""
     if domain in rule or name.startswith("site@"):
