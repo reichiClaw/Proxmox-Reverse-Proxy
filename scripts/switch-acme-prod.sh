@@ -73,33 +73,45 @@ curl -fsS --connect-timeout 2 http://127.0.0.1:8090/api/http/routers \
   || echo "  WARN: Traefik API 8090 unreachable"
 
 echo "== wait for ACME (HTTP-01 on :80; HTTPS fails until certs exist) =="
-HOSTS=("gate.${DOMAIN}" "whoami.${DOMAIN}" "${DOMAIN}" "www.${DOMAIN}" "pve.${DOMAIN}")
-for round in 1 2 3 4 5 6 7 8 9 10; do
+# Need at least gate + apex; www/pve/whoami are nice-to-have in the same run.
+HOSTS=("gate.${DOMAIN}" "${DOMAIN}" "www.${DOMAIN}" "whoami.${DOMAIN}" "pve.${DOMAIN}")
+REQUIRED=("gate.${DOMAIN}" "${DOMAIN}")
+for round in $(seq 1 20); do
   for host in "${HOSTS[@]}"; do
-    curl -ksS --connect-timeout 3 --max-time 15 \
+    curl -ksS --connect-timeout 3 --max-time 20 \
       --resolve "${host}:443:127.0.0.1" \
       -o /dev/null "https://${host}/" 2>/dev/null || true
   done
-  count="$(python3 - "$ACME" <<'PY'
+  mapfile -t HAVE < <(python3 - "$ACME" <<'PY'
 import json,sys
 from pathlib import Path
-p=Path(sys.argv[1])
-try:
-  data=json.loads(p.read_text() or "{}")
-except Exception:
-  print(0); raise SystemExit
-n=0
+data=json.loads(Path(sys.argv[1]).read_text() or "{}")
+names=set()
 for blob in (data or {}).values():
-  if isinstance(blob, dict):
-    n += len(blob.get("Certificates") or [])
-print(n)
+  if not isinstance(blob, dict):
+    continue
+  for c in blob.get("Certificates") or []:
+    d=c.get("domain") or {}
+    if d.get("main"):
+      names.add(d["main"])
+    for s in d.get("sans") or []:
+      names.add(s)
+print("\n".join(sorted(names)))
 PY
-)"
-  echo "  round ${round}/10 — certs in acme.json: ${count}"
-  if [[ "${count}" -ge 1 ]]; then
+)
+  echo "  round ${round}/20 — have: ${HAVE[*]:-none}"
+  missing=0
+  for need in "${REQUIRED[@]}"; do
+    ok=0
+    for h in "${HAVE[@]:-}"; do
+      [[ "$h" == "$need" ]] && ok=1 && break
+    done
+    [[ "$ok" -eq 1 ]] || missing=1
+  done
+  if [[ "$missing" -eq 0 ]]; then
     break
   fi
-  sleep 6
+  sleep 5
 done
 
 echo "== certificates in acme.json =="
@@ -121,28 +133,38 @@ if not found:
 PY
 
 echo "== recent ACME / TLS errors =="
-journalctl -u traefik -n 120 --no-pager | grep -iE 'acme|certificate|error|unable' | tail -30 || true
+journalctl -u traefik -n 120 --no-pager | grep -iE 'acme|certificate|error|unable' | tail -40 || true
 
 echo "== local :80 check (ACME needs this reachable from the internet) =="
-ss -lntp | grep -E ':80 |:443 ' || netstat -lntp 2>/dev/null | grep -E ':80 |:443 ' || true
+ss -lntp | grep -E ':80 |:443 ' || true
 curl -sS -o /dev/null -w "  http://127.0.0.1/ → %{http_code}\n" --connect-timeout 3 http://127.0.0.1/ || true
 
 echo
-if python3 - "$ACME" <<'PY'
+python3 - "$ACME" "$DOMAIN" <<'PY'
 import json,sys
 from pathlib import Path
 data=json.loads(Path(sys.argv[1]).read_text() or "{}")
-n=sum(len(b.get("Certificates") or []) for b in data.values() if isinstance(b, dict))
-raise SystemExit(0 if n else 1)
+domain=sys.argv[2]
+names=set()
+for blob in (data or {}).values():
+  if not isinstance(blob, dict):
+    continue
+  for c in blob.get("Certificates") or []:
+    d=c.get("domain") or {}
+    if d.get("main"):
+      names.add(d["main"])
+    for s in d.get("sans") or []:
+      names.add(s)
+need=[f"gate.{domain}", domain]
+missing=[n for n in need if n not in names]
+if missing:
+    print("PARTIAL — still missing certs for:", ", ".join(missing))
+    print("Keep triggering:")
+    for n in missing:
+        print(f"  curl -ksS --resolve {n}:443:127.0.0.1 https://{n}/ -o /dev/null")
+    print("Or: journalctl -u traefik -f | grep -i acme")
+    raise SystemExit(1)
+print("OK — production certs for gate + apex present. Traefik auto-renews via acme.json.")
+print("Uncheck staging in Gate → Settings if still checked.")
+print(f"Hard-refresh https://{domain}/ and https://gate.{domain}/")
 PY
-then
-  echo "OK — production certs present. Traefik auto-renews via acme.json."
-  echo "Uncheck staging in Gate → Settings if still checked."
-  echo "Hard-refresh https://${DOMAIN}/ and https://gate.${DOMAIN}/"
-else
-  echo "FAILED — no production certs yet. Common causes:"
-  echo "  1) Port 80 not reachable from the internet (HTTP-01)"
-  echo "  2) Cloudflare orange-cloud blocking ACME — greycloud gate/apex/www while issuing"
-  echo "  3) Host rules still example.com — bash /opt/gate/scripts/repair-hosts-after-reset.sh"
-  echo "  4) journalctl -u traefik -n 100 --no-pager | grep -i acme"
-fi
