@@ -22,6 +22,7 @@ from .paths import (
     SITE_YML,
     SYSTEM_ROUTE_NAMES,
     TRAEFIK_YML,
+    WWW_YML,
 )
 from . import statusstore
 
@@ -42,9 +43,14 @@ UPSTREAM_PATH_RE = re.compile(r"^/[A-Za-z0-9._~%/-]*$")
 ROUTE_PATH_RE = re.compile(r"^(/[A-Za-z0-9._~%-]+)+/?$")
 HOST_RE = re.compile(r"Host\(`([^`]+)`\)")
 PATH_PREFIX_RE = re.compile(r"PathPrefix\(`([^`]+)`\)")
-RESERVED_NAMES = {"_template", "admin", "gate", "traefik", "site"}
+RESERVED_NAMES = {"_template", "admin", "gate", "traefik", "site", "www"}
 # Path-based routers need higher priority than the catch-all Host() sibling.
 PATH_ROUTE_PRIORITY = 100
+# Route kinds: reverse-proxy, HTTP redirect, or built-in HTML placeholder (site).
+KIND_PROXY = "proxy"
+KIND_REDIRECT = "redirect"
+KIND_PLACEHOLDER = "placeholder"
+ROUTE_KINDS = frozenset({KIND_PROXY, KIND_REDIRECT, KIND_PLACEHOLDER})
 
 STAGING_CA = "https://acme-staging-v02.api.letsencrypt.org/directory"
 PROD_CA = "https://acme-v02.api.letsencrypt.org/directory"
@@ -94,12 +100,16 @@ class Service:
     # Set differently to attach a path route onto another service's host
     # (e.g. name=gotify-webhook, subdomain=gotify, route_path=/webhook).
     subdomain: str = ""
+    # proxy | redirect | placeholder — redirect stores target URL in upstream.
+    kind: str = KIND_PROXY
 
     def __post_init__(self) -> None:
         # Empty subdomain means "derive from host" (apex → still empty).
         if self.host and not self.subdomain:
             label, _ = split_public_host(self.host)
             object.__setattr__(self, "subdomain", label)
+        if self.kind not in ROUTE_KINDS:
+            object.__setattr__(self, "kind", KIND_PROXY)
 
     @property
     def public_url(self) -> str:
@@ -115,8 +125,14 @@ class Service:
 
     @property
     def uses_placeholder(self) -> bool:
-        """True when apex/www still points at the built-in placeholder page."""
-        return self.name == "site" and is_site_placeholder_upstream(self.upstream)
+        """True when apex still points at the built-in placeholder page."""
+        return self.kind == KIND_PLACEHOLDER or (
+            self.name == "site" and is_site_placeholder_upstream(self.upstream)
+        )
+
+    @property
+    def is_redirect(self) -> bool:
+        return self.kind == KIND_REDIRECT
 
 
 def is_site_placeholder_upstream(upstream: str) -> bool:
@@ -130,6 +146,40 @@ def resolve_site_upstream(upstream: str | None) -> str:
     if is_site_placeholder_upstream(raw):
         return SITE_PLACEHOLDER_UPSTREAM
     return validate_upstream(raw)
+
+
+def normalize_route_kind(kind: str | None, *, default: str = KIND_PROXY) -> str:
+    k = (kind or default).strip().lower()
+    if k not in ROUTE_KINDS:
+        raise ValueError(f"Unknown route mode '{kind}'. Use proxy or redirect.")
+    return k
+
+
+def redirect_target_origin(url: str) -> str:
+    """Scheme://host[:port] used as the redirect destination origin."""
+    url = validate_upstream(url)
+    parts = urlsplit(url)
+    netloc = parts.netloc
+    return f"{parts.scheme}://{netloc}"
+
+
+def _extract_redirect_target(middlewares_doc: dict, router_mws: list[str]) -> str | None:
+    """Return redirect target URL if the router uses a redirectRegex middleware."""
+    for mw_name in router_mws:
+        mw = (middlewares_doc or {}).get(mw_name) or {}
+        rr = mw.get("redirectRegex") if isinstance(mw, dict) else None
+        if not isinstance(rr, dict):
+            continue
+        repl = str(rr.get("replacement") or "").strip()
+        if not repl:
+            continue
+        # Path-preserving form: https://apex/${1}  or  https://apex/$1
+        repl = re.sub(r"/?\$\{?1\}?$", "", repl)
+        try:
+            return validate_upstream(repl if "://" in repl else f"https://{repl}")
+        except ValueError:
+            return repl
+    return None
 
 
 @dataclass
@@ -516,6 +566,7 @@ def _parse_service_doc(path: Path, source: str) -> Service | None:
     http = doc.get("http") or {}
     routers = http.get("routers") or {}
     services = http.get("services") or {}
+    middlewares_doc = http.get("middlewares") or {}
     if not routers:
         return None
 
@@ -539,7 +590,18 @@ def _parse_service_doc(path: Path, source: str) -> Service | None:
     middlewares = list(router.get("middlewares") or [])
     tls = bool(router.get("tls"))
 
+    redirect_to = _extract_redirect_target(middlewares_doc, middlewares)
+    kind = KIND_PROXY
+    if redirect_to:
+        kind = KIND_REDIRECT
+        upstream = redirect_to
+    elif stem == "site" and is_site_placeholder_upstream(upstream):
+        kind = KIND_PLACEHOLDER
+
     name = stem if source == "app" else router_name
+    # Top-level system files use the filename stem as the stable id.
+    if path in (SITE_YML, WWW_YML, PVE_YML) or path.parent == DYNAMIC_DIR:
+        name = stem
     label, _ = split_public_host(host)
     return Service(
         name=name,
@@ -551,28 +613,71 @@ def _parse_service_doc(path: Path, source: str) -> Service | None:
         tls=tls,
         route_path=route_path,
         subdomain=label,
+        kind=kind,
+    )
+
+
+def _render_redirect_yaml(
+    name: str,
+    host: str,
+    target: str,
+    *,
+    route_path: str = "",
+) -> str:
+    """Traefik router that 301-redirects to target (path-preserving to origin)."""
+    if not NAME_RE.match(name):
+        raise ValueError("Name must be a lowercase DNS label (e.g. www, old-app).")
+    route_path = validate_route_path(route_path)
+    origin = redirect_target_origin(target)
+    host_re = host.replace(".", r"\.")
+    mw = f"{name}-redirect"
+    if route_path:
+        path_re = route_path.rstrip("/").replace(".", r"\.")
+        rule = f"Host(`{host}`) && PathPrefix(`{route_path}`)"
+        priority_yaml = f"      priority: {PATH_ROUTE_PRIORITY}\n"
+        regex = f"^https://{host_re}{path_re}/?(.*)"
+        replacement = f"{origin}{route_path.rstrip('/')}/${{1}}"
+        public = f"https://{host}{route_path}"
+    else:
+        rule = f"Host(`{host}`)"
+        priority_yaml = ""
+        regex = f"^https://{host_re}/(.*)"
+        replacement = f"{origin}/${{1}}"
+        public = f"https://{host}"
+    return (
+        f"# Managed by Gate admin GUI — REDIRECT\n"
+        f"# {public}  →  {origin}/\n"
+        f"# Certificate: automatic via Traefik ACME (certResolver: le)\n"
+        f"\n"
+        f"http:\n"
+        f"  middlewares:\n"
+        f"    {mw}:\n"
+        f"      redirectRegex:\n"
+        f"        permanent: true\n"
+        f"        regex: '{regex}'\n"
+        f"        replacement: '{replacement}'\n"
+        f"  routers:\n"
+        f"    {name}:\n"
+        f'      rule: "{rule}"\n'
+        f"{priority_yaml}"
+        f"      entryPoints:\n"
+        f"        - websecure\n"
+        f"      tls:\n"
+        f"        certResolver: le\n"
+        f"      middlewares:\n"
+        f"        - {mw}\n"
+        f"      service: noop@internal\n"
     )
 
 
 def _site_yaml_body(domain: str, upstream: str) -> str:
-    """Top-level apex page + www→apex redirect (system, like pve/gate).
-
-    Separate routers so ACME can issue for the apex even when www DNS is missing.
-    www always 301-redirects to the apex (never serves the upstream itself).
-    """
-    # Single-quoted YAML so `\.` is valid; Traefik still sees escaped dots in the regex.
-    dom_re = domain.replace(".", r"\.")
+    """Top-level apex homepage only (www is a separate system redirect route)."""
     return (
-        f"# Managed by Gate — https://{domain}/ (page) ; https://www.{domain}/ → apex\n"
+        f"# Managed by Gate — https://{domain}/ (apex homepage)\n"
         f"# Upstream {upstream} is the built-in HTML placeholder when it points at :8100.\n"
+        f"# www is handled by www.yml (redirect).\n"
         "\n"
         "http:\n"
-        "  middlewares:\n"
-        "    site-www-to-apex:\n"
-        "      redirectRegex:\n"
-        "        permanent: true\n"
-        f"        regex: '^https://www\\.{dom_re}/(.*)'\n"
-        f"        replacement: 'https://{domain}/${{1}}'\n"
         "  routers:\n"
         "    site:\n"
         f'      rule: "Host(`{domain}`)"\n'
@@ -583,15 +688,6 @@ def _site_yaml_body(domain: str, upstream: str) -> str:
         "      service: site\n"
         "      middlewares:\n"
         "        - secured\n"
-        "    site-www:\n"
-        f'      rule: "Host(`www.{domain}`)"\n'
-        "      entryPoints:\n"
-        "        - websecure\n"
-        "      tls:\n"
-        "        certResolver: le\n"
-        "      service: site\n"
-        "      middlewares:\n"
-        "        - site-www-to-apex\n"
         "\n"
         "  services:\n"
         "    site:\n"
@@ -602,21 +698,19 @@ def _site_yaml_body(domain: str, upstream: str) -> str:
     )
 
 
+def _www_yaml_body(domain: str, target: str) -> str:
+    """www.<domain> → permanent redirect to target (usually https://<domain>/)."""
+    return _render_redirect_yaml("www", f"www.{domain}", target)
+
+
 def ensure_site_service() -> Service | None:
-    """Create or repair site.yml so apex/www always exist for the configured domain.
-
-    Keeps a custom upstream if one is already set; only (re)writes the Host rule
-    when the apex does not match Settings.domain, or creates the file when missing.
-
-    Does not call list_services/get_service (avoids recursion).
-    """
+    """Create or repair apex site.yml for the configured domain (homepage only)."""
     settings = load_settings()
     domain = (settings.domain or "").strip().lower()
     if not domain or not DOMAIN_RE.match(domain):
         return None
 
     DYNAMIC_DIR.mkdir(parents=True, exist_ok=True)
-    # Prefer top-level site.yml; drop legacy apps/site.yml duplicate.
     legacy = APPS_DIR / "site.yml"
     if SITE_YML.exists() and legacy.exists():
         try:
@@ -631,15 +725,63 @@ def ensure_site_service() -> Service | None:
                 SITE_YML, _site_yaml_body(domain, SITE_PLACEHOLDER_UPSTREAM)
             )
             return _parse_service_doc(SITE_YML, "system")
-        if svc.host == domain:
+        # Drop legacy embedded www router — www.yml owns that now.
+        raw = SITE_YML.read_text(encoding="utf-8")
+        needs_rewrite = svc.host != domain or "site-www:" in raw or "site-www-to-apex" in raw
+        if not needs_rewrite and svc.kind != KIND_REDIRECT:
             return svc
-        # Domain drifted (e.g. repo example.com after pull) — keep upstream.
-        upstream = resolve_site_upstream(svc.upstream)
-        _write_route_yaml(SITE_YML, _site_yaml_body(domain, upstream))
+        if svc.kind == KIND_REDIRECT:
+            _write_route_yaml(
+                SITE_YML, _render_redirect_yaml("site", domain, svc.upstream)
+            )
+        else:
+            upstream = resolve_site_upstream(svc.upstream)
+            _write_route_yaml(SITE_YML, _site_yaml_body(domain, upstream))
         return _parse_service_doc(SITE_YML, "system")
 
     _write_route_yaml(SITE_YML, _site_yaml_body(domain, SITE_PLACEHOLDER_UPSTREAM))
     return _parse_service_doc(SITE_YML, "system")
+
+
+def ensure_www_service() -> Service | None:
+    """Create or repair www.yml — permanent redirect to https://<domain>/."""
+    settings = load_settings()
+    domain = (settings.domain or "").strip().lower()
+    if not domain or not DOMAIN_RE.match(domain):
+        return None
+
+    DYNAMIC_DIR.mkdir(parents=True, exist_ok=True)
+    legacy = APPS_DIR / "www.yml"
+    if legacy.exists():
+        try:
+            legacy.unlink()
+        except OSError:
+            pass
+
+    default_target = f"https://{domain}/"
+    expected_host = f"www.{domain}"
+    if WWW_YML.exists():
+        svc = _parse_service_doc(WWW_YML, "system")
+        if svc and svc.host == expected_host and svc.is_redirect:
+            return svc
+        # Preserve custom target only when it already points at this apex domain.
+        target = default_target
+        if svc and svc.upstream and domain in svc.upstream:
+            try:
+                target = validate_upstream(svc.upstream)
+            except ValueError:
+                target = default_target
+        _write_route_yaml(WWW_YML, _www_yaml_body(domain, target))
+        return _parse_service_doc(WWW_YML, "system")
+
+    _write_route_yaml(WWW_YML, _www_yaml_body(domain, default_target))
+    return _parse_service_doc(WWW_YML, "system")
+
+
+def ensure_apex_routes() -> None:
+    """Ensure both apex homepage and www→apex redirect exist."""
+    ensure_site_service()
+    ensure_www_service()
 
 
 def list_services() -> list[Service]:
@@ -648,15 +790,21 @@ def list_services() -> list[Service]:
     if APPS_DIR.exists():
         for path in sorted(APPS_DIR.glob("*.yml")):
             # gate.yml is the admin UI route — fixed system entry like pve.
-            # Skip legacy apps/site.yml if top-level site.yml exists.
+            # Skip legacy apps/site.yml / www.yml if top-level exists.
             if path.stem == "site" and SITE_YML.exists():
+                continue
+            if path.stem == "www" and WWW_YML.exists():
                 continue
             source = "system" if path.stem in SYSTEM_ROUTE_NAMES else "app"
             svc = _parse_service_doc(path, source)
             if svc and svc.name not in seen:
                 items.append(svc)
                 seen.add(svc.name)
-    for path, source in ((PVE_YML, "system"), (SITE_YML, "system")):
+    for path, source in (
+        (PVE_YML, "system"),
+        (SITE_YML, "system"),
+        (WWW_YML, "system"),
+    ):
         if not path.exists():
             continue
         svc = _parse_service_doc(path, source)
@@ -761,9 +909,12 @@ def create_service(
     *,
     subdomain: str | None = None,
     route_path: str = "",
+    kind: str = KIND_PROXY,
 ) -> Service:
     name = validate_name(name)
-    upstream = validate_upstream(upstream)
+    kind = normalize_route_kind(kind)
+    if kind == KIND_PLACEHOLDER:
+        raise ValueError("Placeholder mode is only available for the site route.")
     route_path = validate_route_path(route_path)
     label = validate_subdomain(subdomain or name, fallback=name)
     settings = load_settings()
@@ -772,16 +923,22 @@ def create_service(
     path = APPS_DIR / f"{name}.yml"
     if path.exists():
         raise ValueError(f"Service '{name}' already exists.")
-    _write_route_yaml(
-        path,
-        _render_app_yaml(
+    host = f"{label}.{chosen_domain}"
+    if kind == KIND_REDIRECT:
+        target = validate_upstream(upstream)
+        content = _render_redirect_yaml(
+            name, host, target, route_path=route_path
+        )
+    else:
+        upstream = validate_upstream(upstream)
+        content = _render_app_yaml(
             name,
             chosen_domain,
             upstream,
             subdomain=label,
             route_path=route_path,
-        ),
-    )
+        )
+    _write_route_yaml(path, content)
     svc = get_service(name)
     assert svc is not None
     statusstore.record_saved(svc.name, upstream=svc.upstream, host=svc.host)
@@ -796,14 +953,17 @@ def update_service(
     domain: str | None = None,
     subdomain: str | None = None,
     route_path: str | None = None,
+    kind: str | None = None,
 ) -> Service:
     svc = get_service(name)
     if svc is None:
         raise ValueError(f"Service '{name}' not found.")
     if svc.source == "system":
-        return update_system_service(name, upstream=upstream)
+        return update_system_service(name, upstream=upstream, kind=kind)
 
-    upstream = validate_upstream(upstream if upstream is not None else svc.upstream)
+    next_kind = normalize_route_kind(kind if kind is not None else svc.kind)
+    if next_kind == KIND_PLACEHOLDER:
+        raise ValueError("Placeholder mode is only available for the site route.")
     settings = load_settings()
     chosen_domain = _resolve_domain(settings, domain, current=svc.domain)
     # Keep existing reserved ids (e.g. gate); never rename *to* a reserved name.
@@ -830,19 +990,26 @@ def update_service(
         if route_path is not None
         else svc.route_path
     )
+    host = f"{label}.{chosen_domain}"
+    raw_up = upstream if upstream is not None else svc.upstream
 
     if target_name != name and new_path.exists():
         raise ValueError(f"Service '{target_name}' already exists.")
 
-    content = _render_app_yaml(
-        target_name,
-        chosen_domain,
-        upstream,
-        svc.middlewares,
-        subdomain=label,
-        route_path=path_prefix,
-        allow_reserved=target_name in RESERVED_NAMES,
-    )
+    if next_kind == KIND_REDIRECT:
+        content = _render_redirect_yaml(
+            target_name, host, validate_upstream(raw_up), route_path=path_prefix
+        )
+    else:
+        content = _render_app_yaml(
+            target_name,
+            chosen_domain,
+            validate_upstream(raw_up),
+            svc.middlewares if not svc.is_redirect else ["secured"],
+            subdomain=label,
+            route_path=path_prefix,
+            allow_reserved=target_name in RESERVED_NAMES,
+        )
     _write_route_yaml(new_path, content)
     if target_name != name and svc.path and svc.path.exists():
         svc.path.unlink()
@@ -852,18 +1019,57 @@ def update_service(
     return out
 
 
-def update_system_service(name: str, *, upstream: str | None = None) -> Service:
-    """Update upstream only — name, host, and middlewares stay fixed."""
+def update_system_service(
+    name: str, *, upstream: str | None = None, kind: str | None = None
+) -> Service:
+    """Update upstream/mode only — name and public host stay fixed."""
     svc = get_service(name)
     if svc is None or svc.path is None:
         raise ValueError(f"System service '{name}' not found.")
-    if name == "site":
-        # Blank upstream keeps/restores the built-in placeholder page.
-        upstream = resolve_site_upstream(
-            upstream if upstream is not None else svc.upstream
+
+    if name == "www":
+        # www is always a redirect; upstream field is the target URL.
+        target = validate_upstream(
+            upstream if upstream is not None else svc.upstream or f"https://{svc.domain}/"
         )
-    else:
-        upstream = validate_upstream(upstream if upstream is not None else svc.upstream)
+        _write_route_yaml(svc.path, _www_yaml_body(svc.domain, target))
+        out = get_service(name)
+        assert out is not None
+        statusstore.record_saved(out.name, upstream=out.upstream, host=out.host)
+        return out
+
+    if name == "site":
+        raw = "" if upstream is None else upstream.strip()
+        if kind is not None:
+            next_kind = normalize_route_kind(kind, default=KIND_PLACEHOLDER)
+        elif upstream is not None and not raw:
+            # Explicit empty upstream restores the built-in placeholder.
+            next_kind = KIND_PLACEHOLDER
+        elif svc.uses_placeholder and upstream is None:
+            next_kind = KIND_PLACEHOLDER
+        elif svc.kind == KIND_REDIRECT:
+            next_kind = KIND_REDIRECT
+        else:
+            next_kind = KIND_PROXY
+        if next_kind == KIND_PLACEHOLDER:
+            up = SITE_PLACEHOLDER_UPSTREAM
+            _write_route_yaml(
+                svc.path, _site_yaml_body(svc.domain or load_settings().domain, up)
+            )
+        elif next_kind == KIND_REDIRECT:
+            target = validate_upstream(raw or svc.upstream)
+            _write_route_yaml(
+                svc.path, _render_redirect_yaml("site", svc.host, target)
+            )
+        else:
+            up = validate_upstream(raw or svc.upstream)
+            _write_route_yaml(svc.path, _site_yaml_body(svc.domain, up))
+        out = get_service(name)
+        assert out is not None
+        statusstore.record_saved(out.name, upstream=out.upstream, host=out.host)
+        return out
+
+    upstream = validate_upstream(upstream if upstream is not None else svc.upstream)
     with svc.path.open(encoding="utf-8") as fh:
         doc = yaml.safe_load(fh) or {}
     http = doc.setdefault("http", {})
@@ -904,7 +1110,7 @@ def delete_service(name: str) -> None:
         raise ValueError(f"Service '{name}' not found.")
     if svc.source == "system" or name in SYSTEM_ROUTE_NAMES:
         raise ValueError(
-            "System services (pve, gate, site) cannot be deleted from the GUI."
+            "System services (pve, gate, site, www) cannot be deleted from the GUI."
         )
     if svc.path and svc.path.exists():
         statusstore.backup_file(svc.path)
@@ -968,11 +1174,33 @@ def _rewrite_all_hosts(old_domain: str, new_domain: str) -> None:
         paths.append(PVE_YML)
     for path in paths:
         _rewrite_host_in_file(path, old_domain, new_domain)
-    # Rebuild site.yml so www→apex redirectRegex matches the new apex.
+    # Rebuild apex + www for the new domain (preserve custom upstream / redirect target).
     if SITE_YML.exists():
         svc = _parse_service_doc(SITE_YML, "system")
-        upstream = resolve_site_upstream(svc.upstream if svc else SITE_PLACEHOLDER_UPSTREAM)
-        _write_route_yaml(SITE_YML, _site_yaml_body(new_domain, upstream))
+        if svc and svc.kind == KIND_REDIRECT:
+            _write_route_yaml(
+                SITE_YML, _render_redirect_yaml("site", new_domain, svc.upstream)
+            )
+        else:
+            upstream = resolve_site_upstream(
+                svc.upstream if svc else SITE_PLACEHOLDER_UPSTREAM
+            )
+            _write_route_yaml(SITE_YML, _site_yaml_body(new_domain, upstream))
+    if WWW_YML.exists():
+        svc = _parse_service_doc(WWW_YML, "system")
+        target = (
+            svc.upstream
+            if svc and svc.upstream
+            else f"https://{new_domain}/"
+        )
+        # If www still pointed at the old apex, follow the rename.
+        if svc and old_domain and old_domain in (svc.upstream or ""):
+            target = (svc.upstream or "").replace(old_domain, new_domain, 1)
+        try:
+            target = validate_upstream(target)
+        except ValueError:
+            target = f"https://{new_domain}/"
+        _write_route_yaml(WWW_YML, _www_yaml_body(new_domain, target))
 
 
 def _patch_traefik_acme(*, email: str, staging: bool) -> None:

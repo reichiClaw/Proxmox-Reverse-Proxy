@@ -26,9 +26,14 @@ from .auth import (
     verify_totp,
 )
 from .store import (
+    KIND_PLACEHOLDER,
+    KIND_PROXY,
+    KIND_REDIRECT,
     create_service,
     delete_service,
+    ensure_apex_routes,
     ensure_site_service,
+    ensure_www_service,
     get_service,
     list_services,
     load_settings,
@@ -364,7 +369,7 @@ async def logout(request: Request, csrf_token: Annotated[str, Form()] = ""):
 async def services_list(request: Request):
     if redir := _require_login(request):
         return redir
-    ensure_site_service()
+    ensure_apex_routes()
     snap = runtime_mod.fetch_runtime()
     statuses = statusstore.all_statuses()
     rows = [publish_mod.service_view(s, statuses, snap) for s in list_services()]
@@ -398,6 +403,7 @@ async def services_create(
     request: Request,
     name: Annotated[str, Form()] = "",
     upstream: Annotated[str, Form()] = "",
+    route_mode: Annotated[str, Form()] = "proxy",
     domain: Annotated[str, Form()] = "",
     subdomain: Annotated[str, Form()] = "",
     route_path: Annotated[str, Form()] = "",
@@ -414,6 +420,7 @@ async def services_create(
             domain=domain or None,
             subdomain=subdomain or None,
             route_path=route_path,
+            kind=route_mode or KIND_PROXY,
         )
     except ValueError as exc:
         _flash(request, str(exc), "error")
@@ -441,8 +448,8 @@ async def services_create(
 async def services_edit(name: str, request: Request):
     if redir := _require_login(request):
         return redir
-    if name == "site":
-        ensure_site_service()
+    if name in ("site", "www"):
+        ensure_apex_routes()
     svc = get_service(name)
     if svc is None:
         _flash(request, "Service not found.", "error")
@@ -469,6 +476,7 @@ async def services_update(
     name: str,
     request: Request,
     upstream: Annotated[str, Form()] = "",
+    route_mode: Annotated[str, Form()] = "",
     site_mode: Annotated[str, Form()] = "",
     new_name: Annotated[str, Form()] = "",
     domain: Annotated[str, Form()] = "",
@@ -480,21 +488,29 @@ async def services_update(
         return redir
     if not _check_csrf(request, csrf_token):
         return _csrf_reject(request, "/services")
-    if name == "site":
-        ensure_site_service()
+    if name in ("site", "www"):
+        ensure_apex_routes()
     old = get_service(name)
     old_host = old.host if old else ""
-    # Site: explicit mode so browsers never block an empty URL field.
-    if name == "site" or (old and old.name == "site"):
-        if (site_mode or "").strip().lower() != "custom":
-            upstream = ""
-        elif not (upstream or "").strip():
-            _flash(
-                request,
-                "Custom mode needs an upstream URL, or switch to the built-in placeholder.",
-                "error",
-            )
-            return RedirectResponse(f"/services/{name}/edit", status_code=303)
+    # Normalize mode: site_mode legacy values → route_mode.
+    mode = (route_mode or site_mode or "").strip().lower()
+    if mode == "custom":
+        mode = KIND_PROXY
+    if mode == "placeholder":
+        mode = KIND_PLACEHOLDER
+    if name == "www":
+        mode = KIND_REDIRECT
+    if name == "site" and not mode:
+        mode = KIND_PLACEHOLDER
+    if mode in (KIND_PROXY, KIND_REDIRECT) and not (upstream or "").strip():
+        _flash(
+            request,
+            "Enter a URL for proxy/redirect mode, or choose the built-in placeholder.",
+            "error",
+        )
+        return RedirectResponse(f"/services/{name}/edit", status_code=303)
+    if mode == KIND_PLACEHOLDER:
+        upstream = ""
     try:
         svc = update_service(
             name,
@@ -503,6 +519,7 @@ async def services_update(
             domain=domain or None,
             subdomain=subdomain or None,
             route_path=route_path,
+            kind=mode or None,
         )
     except ValueError as exc:
         _flash(request, str(exc), "error")

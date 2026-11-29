@@ -228,24 +228,25 @@ class TestStatusAndDiagnose:
         assert "Speichern und prüfen" in page.text or "Save" in page.text
 
     def test_site_placeholder_save_without_upstream(self, client):
-        from gui.app.paths import SITE_PLACEHOLDER_UPSTREAM, SITE_YML
+        from gui.app.paths import SITE_PLACEHOLDER_UPSTREAM, SITE_YML, WWW_YML
 
         do_setup(client)
         page = client.get("/services")
         assert "site" in page.text
+        assert "www" in page.text
         assert "test.example.com" in page.text
+        assert "redirect" in page.text.lower() or "www" in page.text
 
         edit = client.get("/services/site/edit")
         assert edit.status_code == 200
-        assert 'name="site_mode"' in edit.text
+        assert 'name="route_mode"' in edit.text
         assert "Built-in HTML placeholder" in edit.text
-        assert 'type="url"' not in edit.text or 'name="upstream"' in edit.text
 
         token = get_csrf(client, "/services/site/edit")
         resp = client.post(
             "/services/site/edit",
             data={
-                "site_mode": "placeholder",
+                "route_mode": "placeholder",
                 "upstream": "",
                 "new_name": "site",
                 "csrf_token": token,
@@ -256,6 +257,24 @@ class TestStatusAndDiagnose:
         text = SITE_YML.read_text()
         assert SITE_PLACEHOLDER_UPSTREAM in text
         assert "Host(`test.example.com`)" in text
+
+        www_edit = client.get("/services/www/edit")
+        assert www_edit.status_code == 200
+        assert "Redirect to" in www_edit.text
+        token = get_csrf(client, "/services/www/edit")
+        resp = client.post(
+            "/services/www/edit",
+            data={
+                "route_mode": "redirect",
+                "upstream": "https://test.example.com/",
+                "new_name": "www",
+                "csrf_token": token,
+            },
+            follow_redirects=False,
+        )
+        assert resp.status_code == 303
+        assert "www-redirect" in WWW_YML.read_text()
+        assert "test.example.com" in WWW_YML.read_text()
 
     def test_diagnose_page_and_download(self, client):
         do_setup(client)

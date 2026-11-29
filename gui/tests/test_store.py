@@ -197,7 +197,7 @@ class TestServices:
         assert svc2.uses_placeholder is False
 
     def test_ensure_site_creates_and_repairs_domain(self):
-        from gui.app.paths import SITE_PLACEHOLDER_UPSTREAM, SITE_YML
+        from gui.app.paths import SITE_PLACEHOLDER_UPSTREAM, SITE_YML, WWW_YML
 
         if SITE_YML.exists():
             SITE_YML.unlink()
@@ -208,17 +208,21 @@ class TestServices:
         assert created.uses_placeholder is True
         text = SITE_YML.read_text()
         assert 'rule: "Host(`test.example.com`)"' in text
-        assert 'rule: "Host(`www.test.example.com`)"' in text
-        assert "site-www:" in text
-        assert "site-www-to-apex:" in text
-        assert "https://test.example.com/${1}" in text
-        assert "redirectRegex:" in text
-        assert "site-www-to-apex" in text.split("site-www:")[1]
+        assert "site-www:" not in text
+
+        www = store.ensure_www_service()
+        assert www is not None
+        assert www.name == "www"
+        assert www.host == "www.test.example.com"
+        assert www.is_redirect is True
+        assert "test.example.com" in www.upstream
+        assert "redirectRegex:" in WWW_YML.read_text()
+        assert "noop@internal" in WWW_YML.read_text()
 
         # Wrong apex from repo template — repair host, keep custom upstream.
         SITE_YML.write_text(
             'http:\n  routers:\n    site:\n'
-            '      rule: "Host(`example.com`) || Host(`www.example.com`)"\n'
+            '      rule: "Host(`example.com`)"\n'
             "  services:\n    site:\n      loadBalancer:\n"
             '        servers:\n          - url: "http://10.2.0.9:80"\n',
             encoding="utf-8",
@@ -228,6 +232,26 @@ class TestServices:
         assert fixed.host == "test.example.com"
         assert fixed.upstream == "http://10.2.0.9:80"
         assert fixed.uses_placeholder is False
+
+    def test_redirect_route_create_and_parse(self):
+        svc = store.create_service(
+            "oldblog",
+            "https://new.example.org/",
+            kind="redirect",
+            subdomain="blog",
+        )
+        assert svc.is_redirect
+        assert svc.host == "blog.test.example.com"
+        from gui.app.paths import APPS_DIR
+
+        text = (APPS_DIR / "oldblog.yml").read_text()
+        assert "redirectRegex:" in text
+        assert "noop@internal" in text
+        assert "https://new.example.org/${1}" in text
+        again = store.get_service("oldblog")
+        assert again is not None
+        assert again.is_redirect
+        assert again.upstream.rstrip("/") == "https://new.example.org"
 
     def test_apex_host_does_not_yield_tld_domain(self):
         label, base = store.split_public_host(
@@ -242,20 +266,26 @@ class TestServices:
         assert base2 != "io"
 
     def test_site_apex_and_www_rewrite(self):
-        from gui.app.paths import SITE_YML
+        from gui.app.paths import SITE_YML, WWW_YML
 
         SITE_YML.write_text(
             'http:\n  routers:\n    site:\n'
-            '      rule: "Host(`test.example.com`) || Host(`www.test.example.com`)"\n'
+            '      rule: "Host(`test.example.com`)"\n'
             "  services:\n    site:\n      loadBalancer:\n"
             '        servers:\n          - url: "http://127.0.0.1:8100"\n',
             encoding="utf-8",
         )
-        store._rewrite_host_in_file(SITE_YML, "test.example.com", "new.example.org")
+        WWW_YML.write_text(
+            store._www_yaml_body("test.example.com", "https://test.example.com/"),
+            encoding="utf-8",
+        )
+        store._rewrite_all_hosts("test.example.com", "new.example.org")
         text = SITE_YML.read_text()
         assert "Host(`new.example.org`)" in text
-        assert "Host(`www.new.example.org`)" in text
         assert "test.example.com" not in text
+        www_text = WWW_YML.read_text()
+        assert "www.new.example.org" in www_text
+        assert "https://new.example.org" in www_text
         settings = store.load_settings()
         settings.domain = "new.example.org"
         store.save_settings(settings, rewrite_hosts=False)

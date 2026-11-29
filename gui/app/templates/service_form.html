@@ -5,9 +5,11 @@
     <h1>{% if mode == 'create' %}Add service{% else %}Edit {{ service.name }}{% endif %}</h1>
     <p class="lede">
       {% if mode == 'create' %}
-      Creates a TLS route. Leave path empty for a whole subdomain, or set a path to share a host with another backend.
+      Creates a TLS route. Choose proxy (backend) or redirect (send browsers elsewhere).
+      {% elif service and service.name == 'www' %}
+      www.{{ service.domain }} permanently redirects to the URL below (usually the apex homepage).
       {% elif service and service.name == 'site' %}
-      Apex ({{ service.host }}). www.{{ service.host }} always redirects here. Leave upstream empty for the built-in placeholder; set a URL to proxy a real homepage.
+      Apex homepage for {{ service.host }}. Use the built-in HTML placeholder, a reverse-proxy upstream, or a redirect.
       {% elif service and service.source == 'system' %}
       System service ({{ service.name }}): name and public host are fixed. Only the upstream can be changed.
       {% else %}
@@ -26,7 +28,7 @@
     <span class="pill {% if row.last_direct and row.last_direct.ok %}ok{% elif row.checked_at %}bad{% else %}unknown{% endif %}">Checked{% if row.checked_at %} · {{ row.checked_at }}{% endif %}</span>
   </div>
   <dl class="kv">
-    <div><dt>Konfiguriertes Ziel</dt><dd><code>{{ service.upstream }}</code></dd></div>
+    <div><dt>Konfiguriertes Ziel</dt><dd><code>{% if service.is_redirect %}redirect → {{ service.upstream }}{% else %}{{ service.upstream }}{% endif %}</code></dd></div>
     <div><dt>Aktives Ziel (Traefik)</dt><dd><code>{{ row.active_upstream or 'unbekannt' }}</code></dd></div>
     {% if row.active_matched == false %}
     <div><dt>Status</dt><dd class="bad-text">Änderung noch nicht übernommen / weicht ab</dd></div>
@@ -80,18 +82,9 @@
   {% if mode == 'edit' and service and service.source == 'system' %}
   <label>
     <span>Public host</span>
-    <code>{{ service.host }}{% if service.name == 'site' %} · www → apex{% endif %}</code>
-    <small>{% if service.name == 'site' %}Fixed apex host. www permanently redirects to the apex. Not shown in the domain list for other services.{% else %}Fixed for system services (pve / gate). Change the domain under Settings if you rename the whole zone.{% endif %}</small>
+    <code>{{ service.host }}</code>
+    <small>{% if service.name == 'www' %}Fixed www host. Change redirect target below.{% elif service.name == 'site' %}Fixed apex host. www is a separate service.{% else %}Fixed for system services (pve / gate). Change the domain under Settings if you rename the whole zone.{% endif %}</small>
   </label>
-  {% if service.name == 'site' %}
-  <div class="status-pills">
-    {% if service.uses_placeholder %}
-    <span class="pill ok">Placeholder active</span>
-    {% else %}
-    <span class="pill ok">Custom upstream</span>
-    {% endif %}
-  </div>
-  {% endif %}
   {% endif %}
 
   {% if service is none or service.source != 'system' %}
@@ -131,27 +124,51 @@
     <code id="host-preview">{% if service %}{{ service.public_url }}{% else %}https://name.{{ settings.domain }}{% endif %}</code>
   </label>
 
-  {% if service and service.name == 'site' %}
+  {% if service and service.name == 'www' %}
+  <input type="hidden" name="route_mode" value="redirect" />
   <label>
-    <span>Homepage</span>
-    <select name="site_mode" id="site-mode">
-      <option value="placeholder" {% if service.uses_placeholder %}selected{% endif %}>Built-in HTML placeholder page</option>
-      <option value="custom" {% if not service.uses_placeholder %}selected{% endif %}>Custom upstream (reverse proxy)</option>
-    </select>
-    <small>Placeholder serves a real HTML page on apex + www via <code>gate-site</code> (127.0.0.1:8100). Custom proxies to your own backend.</small>
+    <span>Redirect to (URL)</span>
+    <input name="upstream" type="text" inputmode="url" autocomplete="off" required
+           placeholder="https://{{ service.domain }}/"
+           value="{{ service.upstream }}" />
+    <small>Browsers hitting www are sent here (301). Usually <code>https://{{ service.domain }}/</code>.</small>
   </label>
-  <label id="site-upstream-label">
-    <span>Upstream URL (custom mode)</span>
-    <input name="upstream" id="site-upstream" type="text" inputmode="url" autocomplete="off"
-           placeholder="http://10.2.0.20:80"
+  {% elif service and service.name == 'site' %}
+  <label>
+    <span>Homepage mode</span>
+    <select name="route_mode" id="route-mode">
+      <option value="placeholder" {% if service.uses_placeholder %}selected{% endif %}>Built-in HTML placeholder</option>
+      <option value="proxy" {% if service.kind == 'proxy' and not service.uses_placeholder %}selected{% endif %}>Reverse proxy (upstream)</option>
+      <option value="redirect" {% if service.is_redirect %}selected{% endif %}>Redirect to URL</option>
+    </select>
+  </label>
+  <label id="target-url-label">
+    <span id="target-url-title">Target URL</span>
+    <input name="upstream" id="target-url" type="text" inputmode="url" autocomplete="off"
+           placeholder="https://… or http://10.x.x.x:port"
            value="{% if service.uses_placeholder %}{% else %}{{ service.upstream }}{% endif %}" />
-    <small>Only used when “Custom upstream” is selected. Not required for the placeholder.</small>
+    <small id="target-url-help">Used for proxy or redirect mode.</small>
+  </label>
+  {% elif service and service.source == 'system' %}
+  <label>
+    <span>Upstream URL</span>
+    <input name="upstream" type="text" inputmode="url" placeholder="http://10.10.10.20:3000" value="{{ service.upstream }}" required />
   </label>
   {% else %}
   <label>
-    <span>Upstream URL</span>
-    <input name="upstream" type="text" inputmode="url" placeholder="http://10.10.10.20:3000" value="{{ service.upstream if service else '' }}" required />
-    <small>Reachable from the Traefik LXC. For Proxmox use <code>https://10.0.0.4:8006</code> (verified via pve-root-ca).</small>
+    <span>Route mode</span>
+    <select name="route_mode" id="route-mode">
+      <option value="proxy" {% if not service or not service.is_redirect %}selected{% endif %}>Reverse proxy (upstream)</option>
+      <option value="redirect" {% if service and service.is_redirect %}selected{% endif %}>Redirect to URL</option>
+    </select>
+    <small>Proxy forwards to a backend. Redirect issues an HTTP 301 to the URL you enter.</small>
+  </label>
+  <label id="target-url-label">
+    <span id="target-url-title">{% if service and service.is_redirect %}Redirect to (URL){% else %}Upstream URL{% endif %}</span>
+    <input name="upstream" id="target-url" type="text" inputmode="url" autocomplete="off" required
+           placeholder="http://10.10.10.20:3000"
+           value="{{ service.upstream if service else '' }}" />
+    <small id="target-url-help">Reachable from the Traefik LXC for proxy; public https URL for redirect.</small>
   </label>
   {% endif %}
 
@@ -160,18 +177,32 @@
     <a class="btn ghost" href="/services">Cancel</a>
   </div>
 </form>
-{% if service and service.name == 'site' %}
+{% if not (service and service.name == 'www') and not (service and service.source == 'system' and service.name not in ['site']) %}
 <script>
 (function () {
-  var mode = document.getElementById("site-mode");
-  var wrap = document.getElementById("site-upstream-label");
-  var input = document.getElementById("site-upstream");
-  if (!mode || !wrap || !input) return;
+  var mode = document.getElementById("route-mode");
+  var input = document.getElementById("target-url");
+  var title = document.getElementById("target-url-title");
+  var help = document.getElementById("target-url-help");
+  var wrap = document.getElementById("target-url-label");
+  if (!mode || !input) return;
   function sync() {
-    var custom = mode.value === "custom";
-    wrap.style.opacity = custom ? "1" : "0.55";
-    input.disabled = !custom;
-    if (!custom) input.value = "";
+    var v = mode.value;
+    var needsUrl = v === "proxy" || v === "redirect";
+    if (wrap) wrap.style.opacity = needsUrl ? "1" : "0.55";
+    input.disabled = !needsUrl;
+    input.required = needsUrl;
+    if (!needsUrl) input.value = "";
+    if (title) {
+      title.textContent = v === "redirect" ? "Redirect to (URL)" : (v === "proxy" ? "Upstream URL" : "Target URL");
+    }
+    if (help) {
+      help.textContent = v === "redirect"
+        ? "Public https URL. Path is preserved when redirecting to a host root."
+        : (v === "proxy"
+          ? "Reachable from the Traefik LXC. For Proxmox use https://10.0.0.4:8006."
+          : "Not used for the built-in placeholder.");
+    }
   }
   mode.addEventListener("change", sync);
   sync();

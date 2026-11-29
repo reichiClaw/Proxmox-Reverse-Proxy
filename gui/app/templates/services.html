@@ -48,7 +48,10 @@
       <td>
         {% if s.uses_placeholder %}
         <code class="upstream">placeholder</code>
-        <div class="muted">built-in page · no custom upstream</div>
+        <div class="muted">built-in HTML page</div>
+        {% elif s.is_redirect %}
+        <code class="upstream">redirect → {{ s.upstream }}</code>
+        <div class="muted">HTTP 301</div>
         {% else %}
         <code class="upstream">{{ s.upstream }}</code>
         {% if row.active_upstream and row.active_upstream != s.upstream %}

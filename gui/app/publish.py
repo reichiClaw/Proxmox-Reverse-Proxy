@@ -8,6 +8,7 @@ from typing import Any
 
 from . import probe, runtime, statusstore
 from .store import (
+    KIND_REDIRECT,
     Service,
     ensure_dynamic_readable,
     get_service,
@@ -43,6 +44,7 @@ def wait_for_active(
     *,
     timeout_s: float = 8.0,
     interval_s: float = 0.4,
+    redirect: bool = False,
 ) -> runtime.RuntimeSnapshot:
     """Poll Traefik API until active upstream matches or timeout."""
     deadline = time.monotonic() + timeout_s
@@ -50,12 +52,17 @@ def wait_for_active(
     while time.monotonic() < deadline:
         last = runtime.fetch_runtime()
         if last.ok:
-            active = last.active_upstream(name)
-            if active == expected_upstream:
-                return last
-            # Also accept match ignoring trailing slash differences
-            if active and active.rstrip("/") == expected_upstream.rstrip("/"):
-                return last
+            if redirect:
+                router = last.routers.get(name) or {}
+                if router and str(router.get("status") or "") in ("", "enabled"):
+                    return last
+            else:
+                active = last.active_upstream(name)
+                if active == expected_upstream:
+                    return last
+                # Also accept match ignoring trailing slash differences
+                if active and active.rstrip("/") == expected_upstream.rstrip("/"):
+                    return last
         time.sleep(interval_s)
     return last
 
@@ -88,7 +95,10 @@ def verify_service(
         )
         statusstore.record_publish_error(name, result.message)
 
-    snap = wait_for_active(name, svc.upstream)
+    is_redirect = getattr(svc, "kind", "") == KIND_REDIRECT or getattr(
+        svc, "is_redirect", False
+    )
+    snap = wait_for_active(name, svc.upstream, redirect=is_redirect)
     result.runtime_ok = snap.ok
     result.provider_errors = list(snap.provider_errors)
     if still_bad:
@@ -105,19 +115,34 @@ def verify_service(
             name, active_upstream=None, matched=None, error=result.active_error
         )
     else:
-        active = snap.active_upstream(name)
+        router = snap.routers.get(name) or {}
+        if is_redirect:
+            active = f"redirect → {svc.upstream}"
+            matched = bool(router) and str(router.get("status") or "") in (
+                "",
+                "enabled",
+            )
+            if router.get("error"):
+                matched = False
+        else:
+            active = snap.active_upstream(name)
+            matched = (
+                active is not None and active.rstrip("/") == svc.upstream.rstrip("/")
+            )
         result.active_upstream = active
-        matched = active is not None and active.rstrip("/") == svc.upstream.rstrip("/")
         result.active_matched = matched
         if not matched:
             # Router error?
-            router = snap.routers.get(name) or {}
             if router.get("error"):
                 result.active_error = str(router["error"])
-            elif name not in snap.services:
+            elif not is_redirect and name not in snap.services:
                 result.active_error = (
                     "Service not present in Traefik runtime — a sibling file may "
                     "have blocked the file provider (check provider errors / Diagnose)."
+                )
+            elif is_redirect and not router:
+                result.active_error = (
+                    "Redirect router not present in Traefik runtime — check provider errors."
                 )
             else:
                 result.active_error = "Active upstream differs from saved config"
@@ -135,7 +160,11 @@ def verify_service(
             )
             statusstore.record_publish_error(name, result.message)
         else:
-            result.message = f"Active Traefik upstream matches saved ({svc.upstream})."
+            result.message = (
+                f"Redirect router active → {svc.upstream}."
+                if is_redirect
+                else f"Active Traefik upstream matches saved ({svc.upstream})."
+            )
             statusstore.record_active(name, active_upstream=active, matched=True)
             if still_bad:
                 result.message += (
@@ -147,9 +176,26 @@ def verify_service(
         # Probes must not run on the asyncio event loop (see main.py to_thread).
         # Self-probe of this GUI (127.0.0.1:8080) would otherwise deadlock a
         # single-worker uvicorn while the save handler waits for itself.
-        if probe.is_local_gate_upstream(svc.upstream):
+        if is_redirect:
+            # No backend to probe; check via-Traefik for a redirect response.
+            direct = probe.ProbeResult(
+                kind="direct",
+                ok=True,
+                target=svc.upstream,
+                checked_at=probe._now(),
+                detail="redirect route — skipped backend probe",
+            )
+            via = (
+                probe.probe_via_traefik(svc.host, path=svc.route_path or "/")
+                if svc.host
+                else None
+            )
+        elif probe.is_local_gate_upstream(svc.upstream):
             # HTTP self-probe deadlocks single-worker uvicorn; TCP is enough.
             direct = probe.probe_local_gate_listen(svc.upstream)
+            via = None
+            if svc.host:
+                via = probe.probe_skip_via_self(svc.host)
         else:
             direct_verify = verify_backend_tls
             direct = probe.probe_direct(svc.upstream, verify_tls=direct_verify)
@@ -165,12 +211,9 @@ def verify_service(
                         + "; reachable with TLS verify disabled — check Traefik rootCAs/serverName"
                     ).strip("; ")
                     direct = insecure
-        via = None
-        if svc.host and not probe.is_local_gate_upstream(svc.upstream):
-            via = probe.probe_via_traefik(svc.host, path=svc.route_path or "/")
-        elif svc.host and probe.is_local_gate_upstream(svc.upstream):
-            # Via-Traefik would loop back into this process during save — skip.
-            via = probe.probe_skip_via_self(svc.host)
+            via = None
+            if svc.host:
+                via = probe.probe_via_traefik(svc.host, path=svc.route_path or "/")
         result.direct = direct.to_dict()
         result.via = via.to_dict() if via else None
         statusstore.record_checked(

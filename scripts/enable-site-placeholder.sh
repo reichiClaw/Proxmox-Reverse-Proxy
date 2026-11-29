@@ -63,30 +63,32 @@ SITE_YML="$ROOT/config/dynamic/site.yml"
 # Remove legacy apps/site.yml so it does not duplicate / confuse the GUI
 rm -f "$ROOT/config/dynamic/apps/site.yml"
 
-# Keep custom upstream if site.yml already points elsewhere.
+# Keep custom upstream if site.yml already points elsewhere (and is not a redirect).
 UPSTREAM="http://127.0.0.1:8100"
-if [[ -f "$SITE_YML" ]]; then
+if [[ -f "$SITE_YML" ]] && ! grep -q 'redirectRegex' "$SITE_YML"; then
   PREV="$(grep -E '^\s*-\s*url:' "$SITE_YML" | head -1 | sed -E 's/.*url:\s*"([^"]+)".*/\1/' || true)"
   if [[ -n "${PREV:-}" ]]; then
     UPSTREAM="$PREV"
   fi
 fi
 
-# Escape dots for Traefik redirectRegex (single-quoted YAML value).
 DOMAIN_RE="${DOMAIN//./\\.}"
+WWW_YML="$ROOT/config/dynamic/www.yml"
+WWW_TARGET="https://${DOMAIN}/"
+if [[ -f "$WWW_YML" ]]; then
+  PREV_T="$(grep -E '^\s*replacement:' "$WWW_YML" | head -1 | sed -E "s/.*replacement:\s*'([^']+)'.*/\1/" | sed -E 's|/(\$\{?1\}?)$||' || true)"
+  if [[ -n "${PREV_T:-}" && "$PREV_T" == https://* ]]; then
+    WWW_TARGET="$PREV_T"
+  fi
+fi
+WWW_ORIGIN="$(python3 -c "from urllib.parse import urlsplit; p=urlsplit('${WWW_TARGET}'); print(f'{p.scheme}://{p.netloc}')")"
 
-echo "==> Writing system site routes: apex page + www→apex redirect"
+echo "==> Writing apex site.yml (HTML/proxy) + www.yml (redirect → ${WWW_ORIGIN}/)"
 cat >"$SITE_YML" <<EOF
-# Managed by scripts/enable-site-placeholder.sh — system route (like pve/gate)
-# Apex serves the page; www permanently redirects to apex.
+# Managed by scripts/enable-site-placeholder.sh — apex homepage
+# www is config/dynamic/www.yml (redirect)
 
 http:
-  middlewares:
-    site-www-to-apex:
-      redirectRegex:
-        permanent: true
-        regex: '^https://www\\.${DOMAIN_RE}/(.*)'
-        replacement: 'https://${DOMAIN}/\${1}'
   routers:
     site:
       rule: "Host(\`${DOMAIN}\`)"
@@ -97,15 +99,6 @@ http:
       service: site
       middlewares:
         - secured
-    site-www:
-      rule: "Host(\`www.${DOMAIN}\`)"
-      entryPoints:
-        - websecure
-      tls:
-        certResolver: le
-      service: site
-      middlewares:
-        - site-www-to-apex
 
   services:
     site:
@@ -116,6 +109,32 @@ http:
 EOF
 chmod 0644 "$SITE_YML"
 chown gate:gate "$SITE_YML" 2>/dev/null || true
+
+cat >"$WWW_YML" <<EOF
+# Managed by scripts/enable-site-placeholder.sh — www → apex redirect
+# Edit target in Gate GUI: Services → www
+
+http:
+  middlewares:
+    www-redirect:
+      redirectRegex:
+        permanent: true
+        regex: '^https://www\\.${DOMAIN_RE}/(.*)'
+        replacement: '${WWW_ORIGIN}/\${1}'
+  routers:
+    www:
+      rule: "Host(\`www.${DOMAIN}\`)"
+      entryPoints:
+        - websecure
+      tls:
+        certResolver: le
+      middlewares:
+        - www-redirect
+      service: noop@internal
+EOF
+chmod 0644 "$WWW_YML"
+chown gate:gate "$WWW_YML" 2>/dev/null || true
+rm -f "$ROOT/config/dynamic/apps/www.yml"
 
 if [[ "${NEED_TRAEFIK_RESTART:-0}" == "1" ]]; then
   echo "==> Restarting Traefik (ACME email changed)"

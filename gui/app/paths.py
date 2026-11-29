@@ -13,12 +13,13 @@ DYNAMIC_DIR = CONFIG_DIR / "dynamic"
 APPS_DIR = DYNAMIC_DIR / "apps"
 PVE_YML = DYNAMIC_DIR / "pve.yml"
 SITE_YML = DYNAMIC_DIR / "site.yml"
+WWW_YML = DYNAMIC_DIR / "www.yml"
 # Admin GUI route — lives under apps/ but is treated as a system service.
 GATE_YML = APPS_DIR / "gate.yml"
 MIDDLEWARES_YML = DYNAMIC_DIR / "middlewares.yml"
 # Route ids that are always "system" (not deletable; only upstream editable).
-SYSTEM_ROUTE_NAMES = frozenset({"pve", "gate", "site"})
-# Built-in apex/www placeholder (gate-site.service). Empty site upstream → this.
+SYSTEM_ROUTE_NAMES = frozenset({"pve", "gate", "site", "www"})
+# Built-in apex placeholder (gate-site.service). Empty site upstream → this.
 SITE_PLACEHOLDER_UPSTREAM = "http://127.0.0.1:8100"
 TEMPLATE_YML = APPS_DIR / "_template.yml.example"
 SETTINGS_FILE = CONFIG_DIR / "gui.env"
