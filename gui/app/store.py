@@ -359,11 +359,27 @@ def save_site_placeholder_html(html: str) -> None:
             "Placeholder must be a full HTML document (start with <!DOCTYPE html> or <html>)"
         )
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    SITE_PLACEHOLDER_HTML.write_text(text, encoding="utf-8")
+    # Atomic write + 0644 so gate-site (DynamicUser) can read even when the
+    # admin GUI runs with UMask=0077. Root-seeded files must be gate-owned.
+    tmp = SITE_PLACEHOLDER_HTML.with_suffix(".html.tmp")
     try:
-        os.chmod(SITE_PLACEHOLDER_HTML, 0o644)
-    except OSError:
-        pass
+        tmp.write_text(text, encoding="utf-8")
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, SITE_PLACEHOLDER_HTML)
+        try:
+            os.chmod(SITE_PLACEHOLDER_HTML, 0o644)
+        except OSError:
+            pass
+    except OSError as exc:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise ValueError(
+            f"Cannot write {SITE_PLACEHOLDER_HTML.name}: {exc}. "
+            "Fix ownership: chown gate:gate /opt/gate/config/site-placeholder.html "
+            "&& chmod 644 /opt/gate/config/site-placeholder.html"
+        ) from exc
 
 
 def reset_site_placeholder_html() -> None:

@@ -201,6 +201,9 @@ class TestServices:
         restored = store.load_site_placeholder_html()
         assert "rcserver" in restored
         assert "id='x'" not in restored
+        # Saved file must be world-readable (gate-site DynamicUser).
+        mode = SITE_PLACEHOLDER_HTML.stat().st_mode & 0o777
+        assert mode == 0o644
 
     def test_site_empty_upstream_restores_placeholder(self):
         from gui.app.paths import SITE_PLACEHOLDER_UPSTREAM, SITE_YML

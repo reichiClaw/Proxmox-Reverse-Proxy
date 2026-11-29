@@ -226,6 +226,8 @@ EOF
     if [[ ! -f /opt/gate/config/site-placeholder.html ]]; then
       install -m 0644 /opt/gate/deploy/gate-site.html /opt/gate/config/site-placeholder.html
     fi
+    chown gate:gate /opt/gate/config/site-placeholder.html 2>/dev/null || true
+    chmod 0644 /opt/gate/config/site-placeholder.html 2>/dev/null || true
     rm -f /opt/gate/config/dynamic/apps/site.yml
     sed -i "s|url: \"http://.*\"|url: \"http://127.0.0.1:8100\"|" \
       /opt/gate/config/dynamic/site.yml
