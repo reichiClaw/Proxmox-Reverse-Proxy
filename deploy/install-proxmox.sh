@@ -31,6 +31,7 @@
 #   --repo <url|path>     Gate repository to clone       (default: GitHub upstream)
 #   --traefik-version <v> Traefik release                (default: v3.5.3)
 #   --no-whoami           Skip the whoami smoke-test service
+#   --no-site             Skip the apex/www placeholder site
 #   --no-firewall         Skip ufw configuration inside the CT
 #   --dry-run             Print host-side actions without executing
 #   --reinstall           Re-run install into an existing CT (idempotent)
@@ -57,6 +58,7 @@ PVE_UPSTREAM=""
 REPO_URL="$REPO_DEFAULT"
 TRAEFIK_VERSION="v3.5.3"
 WITH_WHOAMI=1
+WITH_SITE=1
 WITH_FIREWALL=1
 DRY_RUN=0
 REINSTALL=0
@@ -86,6 +88,7 @@ while [[ $# -gt 0 ]]; do
     --repo) REPO_URL="$2"; shift 2 ;;
     --traefik-version) TRAEFIK_VERSION="$2"; shift 2 ;;
     --no-whoami) WITH_WHOAMI=0; shift ;;
+    --no-site) WITH_SITE=0; shift ;;
     --no-firewall) WITH_FIREWALL=0; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     --reinstall) REINSTALL=1; shift ;;
@@ -199,7 +202,8 @@ EOF
   sed -i "s/example\.com/${DOMAIN}/g" \
     /opt/gate/config/dynamic/pve.yml \
     /opt/gate/config/dynamic/apps/gate.yml \
-    /opt/gate/config/dynamic/apps/whoami.yml
+    /opt/gate/config/dynamic/apps/whoami.yml \
+    /opt/gate/config/dynamic/apps/site.yml
   sed -i "s|url: \"https://.*:8006\"|url: \"${PVE_UPSTREAM}\"|" /opt/gate/config/dynamic/pve.yml
 
   if [[ "$WITH_WHOAMI" -eq 1 ]]; then
@@ -211,6 +215,18 @@ EOF
       /opt/gate/config/dynamic/apps/whoami.yml
   else
     rm -f /opt/gate/config/dynamic/apps/whoami.yml
+  fi
+
+  if [[ "$WITH_SITE" -eq 1 ]]; then
+    log "Installing apex/www placeholder site (127.0.0.1:8100)"
+    install -d -m 0755 /usr/local/share/gate-site
+    install -m 0644 /opt/gate/deploy/gate-site.html /usr/local/share/gate-site/index.html
+    install -m 0755 /opt/gate/deploy/gate-site.py /usr/local/bin/gate-site.py
+    install -m 0644 /opt/gate/deploy/gate-site.service /etc/systemd/system/gate-site.service
+    sed -i "s|url: \"http://.*\"|url: \"http://127.0.0.1:8100\"|" \
+      /opt/gate/config/dynamic/apps/site.yml
+  else
+    rm -f /opt/gate/config/dynamic/apps/site.yml
   fi
 
   log "Linking /etc/traefik to the repo config (GUI edits go live instantly)"
@@ -260,6 +276,7 @@ EOF
   systemctl daemon-reload
   systemctl enable --now traefik.service gate-admin.service
   [[ "$WITH_WHOAMI" -eq 1 ]] && systemctl enable --now gate-whoami.service
+  [[ "$WITH_SITE" -eq 1 ]] && systemctl enable --now gate-site.service
 
   if [[ "$WITH_FIREWALL" -eq 1 ]]; then
     log "Configuring ufw (allow 80, 443, and 22 if sshd is active)"
@@ -443,6 +460,7 @@ host_phase() {
   local inside_args=(--inside --domain "$DOMAIN" --acme-email "$ACME_EMAIL"
     --pve-upstream "$PVE_UPSTREAM" --repo "$REPO_URL" --traefik-version "$TRAEFIK_VERSION")
   [[ "$WITH_WHOAMI" -eq 0 ]] && inside_args+=(--no-whoami)
+  [[ "$WITH_SITE" -eq 0 ]] && inside_args+=(--no-site)
   [[ "$WITH_FIREWALL" -eq 0 ]] && inside_args+=(--no-firewall)
 
   log "Running container-side installation (this takes a few minutes)"
@@ -459,6 +477,7 @@ host_phase() {
  Admin GUI:      https://gate.${DOMAIN}
  Proxmox UI:     https://pve.${DOMAIN}  →  ${PVE_UPSTREAM}
 $( [[ "$WITH_WHOAMI" -eq 1 ]] && echo " Smoke test:     https://whoami.${DOMAIN}" )
+$( [[ "$WITH_SITE" -eq 1 ]] && echo " Placeholder:    https://${DOMAIN}/  +  https://www.${DOMAIN}/" )
 
  NEXT STEPS (required):
  1. DNS:   point *.${DOMAIN} (wildcard A record) at ${ip_only}

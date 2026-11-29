@@ -78,8 +78,8 @@
   {% if mode == 'edit' and service and service.source == 'system' %}
   <label>
     <span>Public host</span>
-    <code>{{ service.host }}</code>
-    <small>Fixed for system services (pve / gate). Change the domain under Settings if you rename the whole zone.</small>
+    <code>{{ service.host }}{% if service.name == 'site' %} · www.{{ service.host }}{% endif %}</code>
+    <small>{% if service.name == 'site' %}Apex + www placeholder. Point upstream at a real site when ready; hosts stay fixed.{% else %}Fixed for system services (pve / gate). Change the domain under Settings if you rename the whole zone.{% endif %}</small>
   </label>
   {% endif %}
 

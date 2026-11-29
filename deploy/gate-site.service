@@ -1,0 +1,23 @@
+[Unit]
+Description=Gate apex/www placeholder site
+Documentation=file:///opt/gate/docs/install-proxmox.md
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/gate-site.py
+Restart=on-failure
+RestartSec=2
+DynamicUser=true
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+# Read-only access to the HTML template
+BindReadOnlyPaths=/usr/local/share/gate-site
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryDenyWriteExecute=true
+
+[Install]
+WantedBy=multi-user.target

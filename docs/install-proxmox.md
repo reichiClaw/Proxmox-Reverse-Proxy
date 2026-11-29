@@ -521,7 +521,23 @@ Notes:
   `serverName` in the `pve-transport` block and keep the URL as you prefer.
 - After cluster CA renewal (`pvecm updatecerts`), re-copy `pve-root-ca.pem`.
 
-### 8.5 Public whoami / IP smoke test
+### 8.5 Apex + www placeholder
+
+Until you publish a real homepage, Gate serves a small placeholder on the bare
+domain and `www`:
+
+`https://<DOMAIN>/` and `https://www.<DOMAIN>/` → `http://127.0.0.1:8100` (`gate-site`).
+
+```bash
+bash /opt/gate/scripts/enable-site-placeholder.sh
+```
+
+In the GUI the route appears as system service **site** (hosts fixed; change
+upstream when you point apex/www at a real web server). Rate-limited like whoami.
+
+DNS: apex A/AAAA (or Cloudflare) and `www` CNAME to the gate.
+
+### 8.6 Public whoami / IP smoke test
 
 The shipped route is `https://whoami.<DOMAIN>` → `http://127.0.0.1:8099` on the Gate LXC (`deploy/gate-whoami.py` + `gate-whoami.service`).
 

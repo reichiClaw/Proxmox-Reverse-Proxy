@@ -1,0 +1,24 @@
+# Apex + www placeholder until a real homepage is configured.
+# Backend: gate-site.service on 127.0.0.1:8100
+# Enable: bash /opt/gate/scripts/enable-site-placeholder.sh
+# https://example.com and https://www.example.com
+
+http:
+  routers:
+    site:
+      rule: "Host(`example.com`) || Host(`www.example.com`)"
+      entryPoints:
+        - websecure
+      tls:
+        certResolver: le
+      service: site
+      middlewares:
+        - secured
+        - whoami-ratelimit
+
+  services:
+    site:
+      loadBalancer:
+        passHostHeader: true
+        servers:
+          - url: "http://127.0.0.1:8100"

@@ -40,7 +40,7 @@ UPSTREAM_PATH_RE = re.compile(r"^/[A-Za-z0-9._~%/-]*$")
 ROUTE_PATH_RE = re.compile(r"^(/[A-Za-z0-9._~%-]+)+/?$")
 HOST_RE = re.compile(r"Host\(`([^`]+)`\)")
 PATH_PREFIX_RE = re.compile(r"PathPrefix\(`([^`]+)`\)")
-RESERVED_NAMES = {"_template", "admin", "gate", "traefik"}
+RESERVED_NAMES = {"_template", "admin", "gate", "traefik", "site"}
 # Path-based routers need higher priority than the catch-all Host() sibling.
 PATH_ROUTE_PRIORITY = 100
 
@@ -747,7 +747,7 @@ def delete_service(name: str) -> None:
         raise ValueError(f"Service '{name}' not found.")
     if svc.source == "system" or name in SYSTEM_ROUTE_NAMES:
         raise ValueError(
-            "System services (pve, gate) cannot be deleted from the GUI."
+            "System services (pve, gate, site) cannot be deleted from the GUI."
         )
     if svc.path and svc.path.exists():
         statusstore.backup_file(svc.path)
@@ -755,30 +755,44 @@ def delete_service(name: str) -> None:
         bump_traefik_revision(reason=f"delete:{name}")
 
 
+def _rewrite_hosts_in_rule(rule: str, old_domain: str, new_domain: str) -> str:
+    """Rewrite every Host(`…`) in a Traefik rule (supports Host() || Host())."""
+
+    def _one(match: re.Match[str]) -> str:
+        host = match.group(1)
+        if host == old_domain:
+            return f"Host(`{new_domain}`)"
+        if host.endswith("." + old_domain):
+            return f"Host(`{host[: -len(old_domain)] + new_domain}`)"
+        return match.group(0)
+
+    return HOST_RE.sub(_one, rule)
+
+
 def _rewrite_host_in_file(path: Path, old_domain: str, new_domain: str) -> None:
+    """Rewrite subdomain and apex Host rules, including Host() || Host() pairs."""
     text = path.read_text(encoding="utf-8")
+    # www.old / app.old → www.new / app.new
     updated = text.replace(f".{old_domain}", f".{new_domain}")
-    # Also rewrite Host(`old`) if someone used bare domain equals
+    # Apex Host(`old`) → Host(`new`) (site placeholder uses bare domain)
+    updated = re.sub(
+        rf"Host\(`{re.escape(old_domain)}`\)",
+        f"Host(`{new_domain}`)",
+        updated,
+    )
     if updated != text:
         _write_route_yaml(path, updated)
         return
-    # YAML-safe path: parse and rewrite Host rules
+    # Structured fallback
     with path.open(encoding="utf-8") as fh:
         doc = yaml.safe_load(fh) or {}
     routers = (doc.get("http") or {}).get("routers") or {}
     changed = False
     for router in routers.values():
         rule = router.get("rule") or ""
-        match = HOST_RE.search(rule)
-        if not match:
-            continue
-        host = match.group(1)
-        if host.endswith("." + old_domain):
-            new_host = host[: -len(old_domain)] + new_domain
-            router["rule"] = f"Host(`{new_host}`)"
-            changed = True
-        elif host == old_domain:
-            router["rule"] = f"Host(`{new_domain}`)"
+        new_rule = _rewrite_hosts_in_rule(rule, old_domain, new_domain)
+        if new_rule != rule:
+            router["rule"] = new_rule
             changed = True
     if changed:
         _write_route_yaml(

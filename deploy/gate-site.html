@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>{{HOST}}</title>
+  <style>
+    :root {
+      --ink: #14212b;
+      --muted: #5c6b76;
+      --bg1: #f7f1e8;
+      --bg2: #e7eef2;
+      --accent: #1f6b3a;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: "Sora", "Segoe UI", sans-serif;
+      color: var(--ink);
+      background:
+        radial-gradient(1200px 600px at 10% -10%, #dfe9f0 0%, transparent 55%),
+        radial-gradient(900px 500px at 100% 0%, #efe4d4 0%, transparent 50%),
+        linear-gradient(160deg, var(--bg1), var(--bg2));
+      display: grid;
+      place-items: center;
+      padding: 2rem;
+    }
+    main {
+      max-width: 36rem;
+      text-align: center;
+    }
+    .brand {
+      margin: 0 0 1rem;
+      font-size: 0.85rem;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+    h1 {
+      margin: 0 0 0.75rem;
+      font-size: clamp(1.8rem, 4vw, 2.4rem);
+      font-weight: 600;
+      line-height: 1.15;
+    }
+    p {
+      margin: 0;
+      color: var(--muted);
+      line-height: 1.55;
+      font-size: 1.05rem;
+    }
+    .hint {
+      margin-top: 1.5rem;
+      font-size: 0.9rem;
+    }
+    a { color: var(--accent); }
+  </style>
+</head>
+<body>
+  <main>
+    <p class="brand">{{HOST}}</p>
+    <h1>Nothing here yet</h1>
+    <p>This domain is reserved for future use. Services are published on subdomains.</p>
+    <p class="hint">Managed by Gate · placeholder for apex and www</p>
+  </main>
+</body>
+</html>

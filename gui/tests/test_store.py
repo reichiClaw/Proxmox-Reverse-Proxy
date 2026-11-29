@@ -179,6 +179,27 @@ class TestServices:
         with pytest.raises(ValueError, match="reserved"):
             store.create_service("gate", "http://127.0.0.1:8080")
 
+    def test_site_apex_and_www_rewrite(self):
+        from gui.app.paths import APPS_DIR
+
+        path = APPS_DIR / "site.yml"
+        path.write_text(
+            'http:\n  routers:\n    site:\n'
+            '      rule: "Host(`test.example.com`) || Host(`www.test.example.com`)"\n'
+            "  services:\n    site:\n      loadBalancer:\n"
+            '        servers:\n          - url: "http://127.0.0.1:8100"\n',
+            encoding="utf-8",
+        )
+        store._rewrite_host_in_file(path, "test.example.com", "new.example.org")
+        text = path.read_text()
+        assert "Host(`new.example.org`)" in text
+        assert "Host(`www.new.example.org`)" in text
+        assert "test.example.com" not in text
+        svc = store.get_service("site")
+        assert svc is not None
+        assert svc.source == "system"
+        assert svc.host == "new.example.org"
+
     def test_rename_service(self):
         store.create_service("gitea", "http://10.0.0.5:3000")
         svc = store.update_service("gitea", upstream="http://10.0.0.5:3000", new_name="forgejo")
