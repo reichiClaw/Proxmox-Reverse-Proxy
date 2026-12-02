@@ -424,6 +424,7 @@ async def services_create(
     domain: Annotated[str, Form()] = "",
     subdomain: Annotated[str, Form()] = "",
     route_path: Annotated[str, Form()] = "",
+    strip_prefix: Annotated[str, Form()] = "",
     csrf_token: Annotated[str, Form()] = "",
 ):
     if redir := _require_login(request):
@@ -437,6 +438,7 @@ async def services_create(
             domain=domain or None,
             subdomain=subdomain or None,
             route_path=route_path,
+            strip_prefix=strip_prefix == "on",
             kind=route_mode or KIND_PROXY,
         )
     except ValueError as exc:
@@ -499,6 +501,7 @@ async def services_update(
     domain: Annotated[str, Form()] = "",
     subdomain: Annotated[str, Form()] = "",
     route_path: Annotated[str, Form()] = "",
+    strip_prefix: Annotated[str, Form()] = "",
     csrf_token: Annotated[str, Form()] = "",
 ):
     if redir := _require_login(request):
@@ -529,6 +532,10 @@ async def services_update(
     if mode == KIND_PLACEHOLDER:
         upstream = ""
     try:
+        # Checkbox: absent from POST when unchecked → explicitly False for apps.
+        strip_arg = None
+        if old is None or old.source != "system":
+            strip_arg = strip_prefix == "on"
         svc = update_service(
             name,
             upstream=upstream,
@@ -536,6 +543,7 @@ async def services_update(
             domain=domain or None,
             subdomain=subdomain or None,
             route_path=route_path,
+            strip_prefix=strip_arg,
             kind=mode or None,
         )
     except ValueError as exc:

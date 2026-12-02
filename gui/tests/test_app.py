@@ -174,8 +174,65 @@ class TestServiceCrud:
         content = (APPS_DIR / "gotify-webhook.yml").read_text()
         assert "PathPrefix(`/webhook`)" in content
         assert "Host(`gotify.test.example.com`)" in content
+        assert "stripPrefix" not in content
         page = client.get("/services")
         assert "gotify.test.example.com/webhook" in page.text
+
+    def test_create_strip_prefix_route(self, client):
+        do_setup(client)
+        token = get_csrf(client, "/services/new")
+        client.post(
+            "/services/new",
+            data={
+                "name": "dashboard",
+                "upstream": "http://10.2.0.8:8080",
+                "csrf_token": token,
+            },
+        )
+        token = get_csrf(client, "/services/new")
+        client.post(
+            "/services/new",
+            data={
+                "name": "dashboard-admin",
+                "subdomain": "dashboard",
+                "route_path": "/admin",
+                "strip_prefix": "on",
+                "upstream": "http://10.2.0.8:7200",
+                "csrf_token": token,
+            },
+        )
+        content = (APPS_DIR / "dashboard-admin.yml").read_text()
+        assert "Host(`dashboard.test.example.com`)" in content
+        assert "PathPrefix(`/admin`)" in content
+        assert "stripPrefix:" in content
+        assert "- /admin" in content
+        page = client.get("/services")
+        assert "dashboard.test.example.com/admin" in page.text
+        assert "strip" in page.text
+
+        # Edit form shows the checkbox checked.
+        edit = client.get("/services/dashboard-admin/edit")
+        assert edit.status_code == 200
+        assert 'name="strip_prefix"' in edit.text
+        assert "checked" in edit.text
+
+        # Uncheck strip via edit.
+        token = get_csrf(client, "/services/dashboard-admin/edit")
+        client.post(
+            "/services/dashboard-admin/edit",
+            data={
+                "new_name": "dashboard-admin",
+                "subdomain": "dashboard",
+                "domain": "test.example.com",
+                "route_path": "/admin",
+                "upstream": "http://10.2.0.8:7200",
+                "route_mode": "proxy",
+                "csrf_token": token,
+            },
+        )
+        content = (APPS_DIR / "dashboard-admin.yml").read_text()
+        assert "stripPrefix" not in content
+        assert "PathPrefix(`/admin`)" in content
 
     def test_create_rejects_bad_upstream(self, client):
         do_setup(client)

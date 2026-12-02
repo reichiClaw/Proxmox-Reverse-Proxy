@@ -100,6 +100,9 @@ class Service:
     tls: bool = True
     # URL path prefix (e.g. "/webhook"); empty means the whole host.
     route_path: str = ""
+    # When True with route_path, Traefik stripPrefix removes that prefix
+    # before proxying (e.g. /admin/x → backend sees /x). Default off.
+    strip_prefix: bool = False
     # First DNS label of the public host; empty string = apex (no subdomain).
     # Set differently to attach a path route onto another service's host
     # (e.g. name=gotify-webhook, subdomain=gotify, route_path=/webhook).
@@ -683,6 +686,10 @@ def _parse_service_doc(path: Path, source: str) -> Service | None:
     # Top-level system files use the filename stem as the stable id.
     if path in (SITE_YML, WWW_YML, PVE_YML) or path.parent == DYNAMIC_DIR:
         name = stem
+
+    strip_prefix, middlewares = _detect_strip_prefix(
+        name, route_path, middlewares, middlewares_doc
+    )
     label, _ = split_public_host(host)
     return Service(
         name=name,
@@ -693,9 +700,45 @@ def _parse_service_doc(path: Path, source: str) -> Service | None:
         path=path,
         tls=tls,
         route_path=route_path,
+        strip_prefix=strip_prefix,
         subdomain=label,
         kind=kind,
     )
+
+
+def _strip_middleware_name(route_name: str) -> str:
+    return f"{route_name}-strip"
+
+
+def _detect_strip_prefix(
+    route_name: str,
+    route_path: str,
+    middlewares: list[str],
+    middlewares_doc: dict,
+) -> tuple[bool, list[str]]:
+    """Return (strip_enabled, middlewares without auto strip refs)."""
+    strip_names: set[str] = set()
+    enabled = False
+    auto = _strip_middleware_name(route_name)
+    for mw_name in middlewares:
+        # Traefik may list "name@file"; compare the bare id.
+        bare = mw_name.split("@", 1)[0]
+        mw_def = middlewares_doc.get(bare) or middlewares_doc.get(mw_name) or {}
+        sp = mw_def.get("stripPrefix")
+        if not sp and bare != auto:
+            continue
+        if sp:
+            prefixes = [str(p).rstrip("/") for p in (sp.get("prefixes") or [])]
+            want = (route_path or "").rstrip("/")
+            if not want or want in prefixes or any(p == want for p in prefixes):
+                enabled = True
+                strip_names.add(mw_name)
+        elif bare == auto:
+            # Named like our auto middleware but definition missing — still drop.
+            strip_names.add(mw_name)
+            enabled = True
+    cleaned = [m for m in middlewares if m not in strip_names]
+    return enabled, cleaned
 
 
 def _render_redirect_yaml(
@@ -912,6 +955,7 @@ def _render_app_yaml(
     *,
     subdomain: str | None = None,
     route_path: str = "",
+    strip_prefix: bool = False,
     allow_reserved: bool = False,
 ) -> str:
     mws = validate_middlewares(middlewares or ["secured"])
@@ -922,7 +966,6 @@ def _render_app_yaml(
             if mw not in mws:
                 mws.append(mw)
         allow_reserved = True
-    mw_yaml = "\n".join(f"        - {m}" for m in mws)
     # Name itself is the router id; only validate DNS shape when reserved.
     if name in RESERVED_NAMES and not allow_reserved:
         raise ValueError(f"Name '{name}' is reserved.")
@@ -932,6 +975,15 @@ def _render_app_yaml(
         subdomain or name, fallback=name, allow_reserved=allow_reserved
     )
     route_path = validate_route_path(route_path)
+    strip_mw = _strip_middleware_name(name)
+    # Drop stale auto-strip refs; re-add below only when enabled.
+    mws = [m for m in mws if m.split("@", 1)[0] != strip_mw]
+    use_strip = bool(strip_prefix and route_path)
+    if strip_prefix and not route_path:
+        raise ValueError("Strip prefix requires a path prefix (e.g. /admin).")
+    if use_strip and strip_mw not in mws:
+        mws.append(strip_mw)
+    mw_yaml = "\n".join(f"        - {m}" for m in mws)
     host = f"{label}.{domain}"
     if route_path:
         rule = f"Host(`{host}`) && PathPrefix(`{route_path}`)"
@@ -941,12 +993,26 @@ def _render_app_yaml(
         rule = f"Host(`{host}`)"
         priority_yaml = ""
         public = f"https://{host}"
+    strip_block = ""
+    if use_strip:
+        strip_block = (
+            f"  middlewares:\n"
+            f"    {strip_mw}:\n"
+            f"      stripPrefix:\n"
+            f"        prefixes:\n"
+            f"          - {route_path}\n"
+            f"\n"
+        )
+    note = f"# {public}  →  {upstream}"
+    if use_strip:
+        note += f" (strip {route_path})"
     return (
         f"# Managed by Gate admin GUI\n"
-        f"# {public}  →  {upstream}\n"
+        f"{note}\n"
         f"# Certificate: automatic via Traefik ACME (certResolver: le)\n"
         f"\n"
         f"http:\n"
+        f"{strip_block}"
         f"  routers:\n"
         f"    {name}:\n"
         f"      rule: \"{rule}\"\n"
@@ -990,6 +1056,7 @@ def create_service(
     *,
     subdomain: str | None = None,
     route_path: str = "",
+    strip_prefix: bool = False,
     kind: str = KIND_PROXY,
 ) -> Service:
     name = validate_name(name)
@@ -1018,6 +1085,7 @@ def create_service(
             upstream,
             subdomain=label,
             route_path=route_path,
+            strip_prefix=bool(strip_prefix),
         )
     _write_route_yaml(path, content)
     svc = get_service(name)
@@ -1034,6 +1102,7 @@ def update_service(
     domain: str | None = None,
     subdomain: str | None = None,
     route_path: str | None = None,
+    strip_prefix: bool | None = None,
     kind: str | None = None,
 ) -> Service:
     svc = get_service(name)
@@ -1071,6 +1140,9 @@ def update_service(
         if route_path is not None
         else svc.route_path
     )
+    do_strip = (
+        bool(strip_prefix) if strip_prefix is not None else bool(svc.strip_prefix)
+    )
     host = f"{label}.{chosen_domain}"
     raw_up = upstream if upstream is not None else svc.upstream
 
@@ -1082,13 +1154,18 @@ def update_service(
             target_name, host, validate_upstream(raw_up), route_path=path_prefix
         )
     else:
+        # Drop old and new auto-strip names from preserved middleware list.
+        preserved = list(svc.middlewares if not svc.is_redirect else ["secured"])
+        for drop in (_strip_middleware_name(name), _strip_middleware_name(target_name)):
+            preserved = [m for m in preserved if m.split("@", 1)[0] != drop]
         content = _render_app_yaml(
             target_name,
             chosen_domain,
             validate_upstream(raw_up),
-            svc.middlewares if not svc.is_redirect else ["secured"],
+            preserved,
             subdomain=label,
             route_path=path_prefix,
+            strip_prefix=do_strip,
             allow_reserved=target_name in RESERVED_NAMES,
         )
     _write_route_yaml(new_path, content)

@@ -124,15 +124,55 @@ class TestServices:
         assert svc.host == "gotify.test.example.com"
         assert svc.route_path == "/webhook"
         assert svc.public_url == "https://gotify.test.example.com/webhook"
+        assert svc.strip_prefix is False
         content = (APPS_DIR / "gotify-webhook.yml").read_text()
         assert "PathPrefix(`/webhook`)" in content
         assert "Host(`gotify.test.example.com`)" in content
         assert f"priority: {store.PATH_ROUTE_PRIORITY}" in content
+        assert "stripPrefix" not in content
         # Round-trip parse
         parsed = store.get_service("gotify-webhook")
         assert parsed is not None
         assert parsed.route_path == "/webhook"
         assert parsed.subdomain == "gotify"
+        assert parsed.strip_prefix is False
+
+    def test_strip_prefix_path_route(self):
+        store.create_service("dashboard", "http://10.2.0.8:8080")
+        svc = store.create_service(
+            "dashboard-admin",
+            "http://10.2.0.8:7200",
+            subdomain="dashboard",
+            route_path="/admin",
+            strip_prefix=True,
+        )
+        assert svc.host == "dashboard.test.example.com"
+        assert svc.route_path == "/admin"
+        assert svc.strip_prefix is True
+        content = (APPS_DIR / "dashboard-admin.yml").read_text()
+        assert "PathPrefix(`/admin`)" in content
+        assert "stripPrefix:" in content
+        assert "- /admin" in content
+        assert "dashboard-admin-strip" in content
+        assert f"priority: {store.PATH_ROUTE_PRIORITY}" in content
+        parsed = store.get_service("dashboard-admin")
+        assert parsed is not None
+        assert parsed.strip_prefix is True
+        assert "dashboard-admin-strip" not in parsed.middlewares
+
+        # Turning strip off must remove the middleware block.
+        updated = store.update_service("dashboard-admin", strip_prefix=False)
+        assert updated.strip_prefix is False
+        text = (APPS_DIR / "dashboard-admin.yml").read_text()
+        assert "stripPrefix" not in text
+        assert "PathPrefix(`/admin`)" in text
+
+        with pytest.raises(ValueError, match="Strip prefix requires"):
+            store.create_service(
+                "bad-strip",
+                "http://10.2.0.8:7200",
+                strip_prefix=True,
+            )
 
     def test_route_files_are_world_readable(self):
         store.create_service("readable", "http://10.0.0.5:80")

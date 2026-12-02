@@ -114,8 +114,15 @@
   <label>
     <span>Path prefix (optional)</span>
     <input name="route_path" id="path-input" value="{{ service.route_path if service else '' }}"
-           placeholder="/webhook" pattern="/[A-Za-z0-9._~%/-]*" />
-    <small>Leave blank for the whole host. Example: <code>/webhook</code> → only that path goes to this upstream (higher Traefik priority).</small>
+           placeholder="/admin" pattern="/[A-Za-z0-9._~%/-]*" />
+    <small>Leave blank for the whole host. Example: <code>/admin</code> on subdomain <code>dashboard</code> → <code>https://dashboard.{{ settings.domain }}/admin</code> (router priority 100).</small>
+  </label>
+
+  <label class="check" id="strip-prefix-label">
+    <input type="checkbox" name="strip_prefix" id="strip-prefix"
+           {% if service and service.strip_prefix %}checked{% endif %} />
+    <span>Strip path prefix before proxying</span>
+    <small>Backend receives paths without the prefix (<code>/admin/x</code> → <code>/x</code>). Only for reverse-proxy routes that set a path prefix.</small>
   </label>
   {% endif %}
 
@@ -186,27 +193,47 @@
   var title = document.getElementById("target-url-title");
   var help = document.getElementById("target-url-help");
   var wrap = document.getElementById("target-url-label");
-  if (!mode || !input) return;
-  function sync() {
-    var v = mode.value;
-    var needsUrl = v === "proxy" || v === "redirect";
-    if (wrap) wrap.style.opacity = needsUrl ? "1" : "0.55";
-    input.disabled = !needsUrl;
-    input.required = needsUrl;
-    if (!needsUrl) input.value = "";
-    if (title) {
-      title.textContent = v === "redirect" ? "Redirect to (URL)" : (v === "proxy" ? "Upstream URL" : "Target URL");
-    }
-    if (help) {
-      help.textContent = v === "redirect"
-        ? "Public https URL. Path is preserved when redirecting to a host root."
-        : (v === "proxy"
-          ? "Reachable from the Traefik LXC. For Proxmox use https://10.0.0.4:8006."
-          : "Not used for the built-in placeholder.");
-    }
+  var pathInput = document.getElementById("path-input");
+  var strip = document.getElementById("strip-prefix");
+  var stripLabel = document.getElementById("strip-prefix-label");
+  function syncStrip() {
+    if (!strip || !stripLabel) return;
+    var path = pathInput ? pathInput.value.trim() : "";
+    var isProxy = !mode || mode.value === "proxy";
+    var usable = isProxy && path && path !== "/";
+    stripLabel.style.opacity = usable ? "1" : "0.55";
+    strip.disabled = !usable;
+    if (!usable) strip.checked = false;
   }
-  mode.addEventListener("change", sync);
-  sync();
+  if (mode && input) {
+    function sync() {
+      var v = mode.value;
+      var needsUrl = v === "proxy" || v === "redirect";
+      if (wrap) wrap.style.opacity = needsUrl ? "1" : "0.55";
+      input.disabled = !needsUrl;
+      input.required = needsUrl;
+      if (!needsUrl) input.value = "";
+      if (title) {
+        title.textContent = v === "redirect" ? "Redirect to (URL)" : (v === "proxy" ? "Upstream URL" : "Target URL");
+      }
+      if (help) {
+        help.textContent = v === "redirect"
+          ? "Public https URL. Path is preserved when redirecting to a host root."
+          : (v === "proxy"
+            ? "Reachable from the Traefik LXC. For Proxmox use https://10.0.0.4:8006."
+            : "Not used for the built-in placeholder.");
+      }
+      syncStrip();
+    }
+    mode.addEventListener("change", sync);
+    sync();
+  } else {
+    syncStrip();
+  }
+  if (pathInput) {
+    pathInput.addEventListener("input", syncStrip);
+    pathInput.addEventListener("change", syncStrip);
+  }
 })();
 </script>
 {% endif %}
