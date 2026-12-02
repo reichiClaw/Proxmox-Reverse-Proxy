@@ -5,15 +5,69 @@
     <h1>{% if mode == 'create' %}Add service{% else %}Edit {{ service.name }}{% endif %}</h1>
     <p class="lede">
       {% if mode == 'create' %}
-      Creates a TLS route. Leave path empty for a whole subdomain, or set a path to share a host with another backend.
+      Creates a TLS route. Use <strong>Route mode</strong> below: proxy (backend) or redirect (301 to a URL). Do not name it <code>www</code> or <code>site</code> — those appear automatically under Services.
+      {% elif service and service.name == 'www' %}
+      www.{{ service.domain }} permanently redirects to the URL below (usually the apex homepage).
+      {% elif service and service.name == 'site' %}
+      Apex homepage for {{ service.host }}. Use the built-in HTML placeholder, a reverse-proxy upstream, or a redirect.
+      {% elif service and service.source == 'system' %}
+      System service ({{ service.name }}): name and public host are fixed. Only the upstream can be changed.
       {% else %}
-      Updates the Traefik drop-in for this route.
+      Save publishes Traefik YAML with correct permissions and waits for Traefik to show the new target as active.
       {% endif %}
     </p>
   </div>
 </section>
 
-<form method="post" class="form-grid">
+{% if mode == 'edit' and row %}
+<section class="status-panel">
+  <h2 class="form-section">Übernahme-Status</h2>
+  <div class="status-pills">
+    <span class="pill {% if row.saved_at %}ok{% else %}unknown{% endif %}">Saved{% if row.saved_at %} · {{ row.saved_at }}{% endif %}</span>
+    <span class="pill {% if row.active_matched == true %}ok{% elif row.active_matched == false %}bad{% else %}unknown{% endif %}">Active{% if row.active_at %} · {{ row.active_at }}{% endif %}</span>
+    <span class="pill {% if row.last_direct and row.last_direct.ok %}ok{% elif row.checked_at %}bad{% else %}unknown{% endif %}">Checked{% if row.checked_at %} · {{ row.checked_at }}{% endif %}</span>
+  </div>
+  <dl class="kv">
+    <div><dt>Konfiguriertes Ziel</dt><dd><code>{% if service.is_redirect %}redirect → {{ service.upstream }}{% else %}{{ service.upstream }}{% endif %}</code></dd></div>
+    <div><dt>Aktives Ziel (Traefik)</dt><dd><code>{{ row.active_upstream or 'unbekannt' }}</code></dd></div>
+    {% if row.active_matched == false %}
+    <div><dt>Status</dt><dd class="bad-text">Änderung noch nicht übernommen / weicht ab</dd></div>
+    {% elif row.active_matched == true %}
+    <div><dt>Status</dt><dd class="ok-text">Aktive Konfiguration entspricht der gespeicherten</dd></div>
+    {% else %}
+    <div><dt>Status</dt><dd>Traefik-Laufzeitstatus unbekannt{% if runtime_error %}: {{ runtime_error }}{% endif %}</dd></div>
+    {% endif %}
+  </dl>
+  {% if row.active_error or row.publish_error %}
+  <p class="status-mismatch">{{ row.active_error or row.publish_error }}</p>
+  {% endif %}
+  {% if row.last_direct or row.last_via %}
+  <details class="tech-details">
+    <summary>Letzte Prüfergebnisse</summary>
+    {% if row.last_direct %}
+    <p>Direct: ok={{ row.last_direct.ok }} HTTP={{ row.last_direct.http_status }} {{ row.last_direct.duration_ms }}ms
+      {% if row.last_direct.error %}— {{ row.last_direct.error }}{% endif %}</p>
+    {% endif %}
+    {% if row.last_via %}
+    <p>Via Traefik: ok={{ row.last_via.ok }} HTTP={{ row.last_via.http_status }} {{ row.last_via.duration_ms }}ms
+      {% if row.last_via.error %}— {{ row.last_via.error }}{% endif %}</p>
+    {% endif %}
+  </details>
+  {% endif %}
+  <div class="form-actions">
+    <form method="post" action="/services/{{ service.name }}/verify">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+      <button class="btn primary" type="submit">Speichern und prüfen (erneut)</button>
+    </form>
+    <form method="post" action="/services/{{ service.name }}/probe">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+      <button class="btn ghost" type="submit">Verbindung testen</button>
+    </form>
+  </div>
+</section>
+{% endif %}
+
+<form method="post" class="form-grid" {% if mode == 'edit' %}action="/services/{{ service.name }}/edit"{% else %}action="/services/new"{% endif %} novalidate>
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
   <label>
     <span>Name (route id)</span>
@@ -22,8 +76,16 @@
     {% else %}
     <input name="new_name" id="name-input" value="{{ service.name }}" pattern="[a-z0-9]([-a-z0-9]*[a-z0-9])?" {% if service.source == 'system' %}readonly{% endif %} required autofocus />
     {% endif %}
-    <small>Unique id and YAML filename. Usually matches the subdomain.</small>
+    <small>{% if service and service.source == 'system' %}Fixed system route id.{% else %}Unique id and YAML filename. Usually matches the subdomain.{% endif %}</small>
   </label>
+
+  {% if mode == 'edit' and service and service.source == 'system' %}
+  <label>
+    <span>Public host</span>
+    <code>{{ service.host }}</code>
+    <small>{% if service.name == 'www' %}Fixed www host. Change redirect target below.{% elif service.name == 'site' %}Fixed apex host. www is a separate service.{% else %}Fixed for system services (pve / gate). Change the domain under Settings if you rename the whole zone.{% endif %}</small>
+  </label>
+  {% endif %}
 
   {% if service is none or service.source != 'system' %}
   <label>
@@ -42,7 +104,7 @@
       {% for d in settings.allowed_domains %}
       <option value="{{ d }}" {% if d == current %}selected{% endif %}>{{ d }}</option>
       {% endfor %}
-      {% if service and service.domain and service.domain not in settings.allowed_domains %}
+      {% if service and service.domain and service.domain not in settings.allowed_domains and '.' in service.domain %}
       <option value="{{ service.domain }}" selected>{{ service.domain }} (no longer configured)</option>
       {% endif %}
     </select>
@@ -52,8 +114,15 @@
   <label>
     <span>Path prefix (optional)</span>
     <input name="route_path" id="path-input" value="{{ service.route_path if service else '' }}"
-           placeholder="/webhook" pattern="/[A-Za-z0-9._~%/-]*" />
-    <small>Leave blank for the whole host. Example: <code>/webhook</code> → only that path goes to this upstream (higher Traefik priority).</small>
+           placeholder="/admin" pattern="/[A-Za-z0-9._~%/-]*" />
+    <small>Leave blank for the whole host. Example: <code>/admin</code> on subdomain <code>dashboard</code> → <code>https://dashboard.{{ settings.domain }}/admin</code> (router priority 100).</small>
+  </label>
+
+  <label class="check" id="strip-prefix-label">
+    <input type="checkbox" name="strip_prefix" id="strip-prefix"
+           {% if service and service.strip_prefix %}checked{% endif %} />
+    <span>Strip path prefix before proxying</span>
+    <small>Backend receives paths without the prefix (<code>/admin/x</code> → <code>/x</code>). Only for reverse-proxy routes that set a path prefix.</small>
   </label>
   {% endif %}
 
@@ -62,15 +131,110 @@
     <code id="host-preview">{% if service %}{{ service.public_url }}{% else %}https://name.{{ settings.domain }}{% endif %}</code>
   </label>
 
+  {# Mode dropdown: always visible for www/site/apps. pve/gate stay proxy-only. #}
+  {% if service and service.name in ['pve', 'gate'] %}
   <label>
     <span>Upstream URL</span>
-    <input name="upstream" type="url" placeholder="http://10.10.10.20:3000" value="{{ service.upstream if service else '' }}" required />
-    <small>Reachable from the Traefik LXC on the services network. May include a path (e.g. <code>http://10.2.0.6:8682/webhook</code>).</small>
+    <input name="upstream" type="text" inputmode="url" placeholder="http://10.10.10.20:3000" value="{{ service.upstream }}" required />
+    <small>System proxy target (fixed host).</small>
   </label>
+  {% else %}
+  <label>
+    <span>{% if service and service.name == 'site' %}Homepage mode{% else %}Route mode{% endif %}</span>
+    <select name="route_mode" id="route-mode">
+      {% if service and service.name == 'site' %}
+      <option value="placeholder" {% if service.uses_placeholder %}selected{% endif %}>Built-in HTML placeholder</option>
+      {% endif %}
+      {% if not (service and service.name == 'www') %}
+      <option value="proxy" {% if service and service.kind == 'proxy' and not service.uses_placeholder %}selected{% elif not service %}selected{% endif %}>Reverse proxy (upstream)</option>
+      {% endif %}
+      <option value="redirect" {% if service and service.is_redirect %}selected{% elif service and service.name == 'www' %}selected{% endif %}>Redirect to URL</option>
+    </select>
+    <small>
+      {% if service and service.name == 'www' %}
+      www always redirects; set the destination URL below (usually the apex).
+      {% elif service and service.name == 'site' %}
+      Placeholder = local HTML page. Proxy = backend. Redirect = send browsers to another URL.
+      {% else %}
+      Proxy forwards to a backend. Redirect issues an HTTP 301 to the URL you enter.
+      {% endif %}
+    </small>
+  </label>
+  <label id="target-url-label">
+    <span id="target-url-title">
+      {% if service and (service.is_redirect or service.name == 'www') %}Redirect to (URL)
+      {% elif service and service.uses_placeholder %}Target URL
+      {% else %}Upstream URL{% endif %}
+    </span>
+    <input name="upstream" id="target-url" type="text" inputmode="url" autocomplete="off"
+           placeholder="{% if service and service.name == 'www' %}https://{{ service.domain }}/{% else %}http://10.10.10.20:3000{% endif %}"
+           value="{% if service and service.uses_placeholder %}{% elif service %}{{ service.upstream }}{% endif %}"
+           {% if not (service and service.uses_placeholder) %}required{% endif %} />
+    <small id="target-url-help">
+      {% if service and service.name == 'www' %}
+      Usually <code>https://{{ service.domain }}/</code>.
+      {% else %}
+      Used for proxy or redirect. Not required for the built-in placeholder.
+      {% endif %}
+    </small>
+  </label>
+  {% endif %}
 
   <div class="form-actions">
-    <button class="btn primary" type="submit">{% if mode == 'create' %}Create route{% else %}Save changes{% endif %}</button>
+    <button class="btn primary" type="submit">{% if mode == 'create' %}Create &amp; verify{% else %}Save &amp; verify{% endif %}</button>
     <a class="btn ghost" href="/services">Cancel</a>
   </div>
 </form>
+{% if not (service and service.name in ['pve', 'gate']) %}
+<script>
+(function () {
+  var mode = document.getElementById("route-mode");
+  var input = document.getElementById("target-url");
+  var title = document.getElementById("target-url-title");
+  var help = document.getElementById("target-url-help");
+  var wrap = document.getElementById("target-url-label");
+  var pathInput = document.getElementById("path-input");
+  var strip = document.getElementById("strip-prefix");
+  var stripLabel = document.getElementById("strip-prefix-label");
+  function syncStrip() {
+    if (!strip || !stripLabel) return;
+    var path = pathInput ? pathInput.value.trim() : "";
+    var isProxy = !mode || mode.value === "proxy";
+    var usable = isProxy && path && path !== "/";
+    stripLabel.style.opacity = usable ? "1" : "0.55";
+    strip.disabled = !usable;
+    if (!usable) strip.checked = false;
+  }
+  if (mode && input) {
+    function sync() {
+      var v = mode.value;
+      var needsUrl = v === "proxy" || v === "redirect";
+      if (wrap) wrap.style.opacity = needsUrl ? "1" : "0.55";
+      input.disabled = !needsUrl;
+      input.required = needsUrl;
+      if (!needsUrl) input.value = "";
+      if (title) {
+        title.textContent = v === "redirect" ? "Redirect to (URL)" : (v === "proxy" ? "Upstream URL" : "Target URL");
+      }
+      if (help) {
+        help.textContent = v === "redirect"
+          ? "Public https URL. Path is preserved when redirecting to a host root."
+          : (v === "proxy"
+            ? "Reachable from the Traefik LXC. For Proxmox use https://10.0.0.4:8006."
+            : "Not used for the built-in placeholder.");
+      }
+      syncStrip();
+    }
+    mode.addEventListener("change", sync);
+    sync();
+  } else {
+    syncStrip();
+  }
+  if (pathInput) {
+    pathInput.addEventListener("input", syncStrip);
+    pathInput.addEventListener("change", syncStrip);
+  }
+})();
+</script>
+{% endif %}
 {% endblock %}

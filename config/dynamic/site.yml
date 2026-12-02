@@ -1,0 +1,23 @@
+# Apex homepage only. www is config/dynamic/www.yml (redirect).
+# Backend: gate-site.service on 127.0.0.1:8100
+# Enable / repair: bash /opt/gate/scripts/enable-site-placeholder.sh
+# (rewrites Host to DOMAIN from config/base.env)
+
+http:
+  routers:
+    site:
+      rule: "Host(`rcserver.io`)"
+      entryPoints:
+        - websecure
+      tls:
+        certResolver: le
+      service: site
+      middlewares:
+        - secured
+
+  services:
+    site:
+      loadBalancer:
+        passHostHeader: true
+        servers:
+          - url: "http://127.0.0.1:8100"

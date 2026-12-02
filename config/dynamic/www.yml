@@ -1,0 +1,20 @@
+# www → apex redirect (edit target in Gate GUI: Services → www).
+# Enable: bash /opt/gate/scripts/enable-site-placeholder.sh
+
+http:
+  middlewares:
+    www-redirect:
+      redirectRegex:
+        permanent: true
+        regex: '^https://www\.example\.com/(.*)'
+        replacement: 'https://example.com/${1}'
+  routers:
+    www:
+      rule: "Host(`www.example.com`)"
+      entryPoints:
+        - websecure
+      tls:
+        certResolver: le
+      middlewares:
+        - www-redirect
+      service: noop@internal

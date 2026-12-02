@@ -1,0 +1,9 @@
+# Auto-updated by Gate admin — do not edit.
+# Forces Traefik file-provider reload after nested config publishes.
+# NOTE: Do not use empty `http: {}` — Traefik rejects it and loads no file routes.
+http:
+  middlewares:
+    gate-rev:
+      headers:
+        customRequestHeaders:
+          X-Gate-Rev: "bootstrap"

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import secrets
@@ -25,16 +26,29 @@ from .auth import (
     verify_totp,
 )
 from .store import (
+    KIND_PLACEHOLDER,
+    KIND_PROXY,
+    KIND_REDIRECT,
     create_service,
     delete_service,
+    ensure_apex_routes,
+    ensure_site_service,
+    ensure_www_service,
     get_service,
     list_services,
     load_settings,
+    load_site_placeholder_html,
+    reset_site_placeholder_html,
     save_settings,
+    save_site_placeholder_html,
     save_totp_secret,
     update_service,
 )
 from . import totp as totp_mod
+from . import publish as publish_mod
+from . import runtime as runtime_mod
+from . import statusstore
+from .diagnose import build_diagnose_report
 
 logger = logging.getLogger("gate")
 
@@ -358,10 +372,35 @@ async def logout(request: Request, csrf_token: Annotated[str, Form()] = ""):
 async def services_list(request: Request):
     if redir := _require_login(request):
         return redir
+    had_www = get_service("www") is not None
+    had_site = get_service("site") is not None
+    ensure_apex_routes()
+    if not had_www and get_service("www") is not None:
+        _flash(
+            request,
+            "Created system route www (redirect → apex). Edit it to change the target URL.",
+            "ok",
+        )
+    if not had_site and get_service("site") is not None:
+        _flash(
+            request,
+            "Created system route site (apex homepage / placeholder).",
+            "ok",
+        )
+    snap = runtime_mod.fetch_runtime()
+    statuses = statusstore.all_statuses()
+    rows = [publish_mod.service_view(s, statuses, snap) for s in list_services()]
     return TEMPLATES.TemplateResponse(
         request,
         "services.html",
-        _ctx(request, title="Services", services=list_services()),
+        _ctx(
+            request,
+            title="Services",
+            rows=rows,
+            runtime_ok=snap.ok,
+            runtime_error=snap.error,
+            provider_errors=snap.provider_errors[:8],
+        ),
     )
 
 
@@ -381,9 +420,11 @@ async def services_create(
     request: Request,
     name: Annotated[str, Form()] = "",
     upstream: Annotated[str, Form()] = "",
+    route_mode: Annotated[str, Form()] = "proxy",
     domain: Annotated[str, Form()] = "",
     subdomain: Annotated[str, Form()] = "",
     route_path: Annotated[str, Form()] = "",
+    strip_prefix: Annotated[str, Form()] = "",
     csrf_token: Annotated[str, Form()] = "",
 ):
     if redir := _require_login(request):
@@ -397,6 +438,8 @@ async def services_create(
             domain=domain or None,
             subdomain=subdomain or None,
             route_path=route_path,
+            strip_prefix=strip_prefix == "on",
+            kind=route_mode or KIND_PROXY,
         )
     except ValueError as exc:
         _flash(request, str(exc), "error")
@@ -408,7 +451,15 @@ async def services_create(
         svc.upstream,
     )
     dns_note = _dns_ensure(svc.host)
-    _flash(request, f"Added {svc.public_url} — certificate will be issued automatically.{dns_note}")
+    result = await asyncio.to_thread(
+        publish_mod.verify_service, svc.name, run_probes=True
+    )
+    kind = "ok" if result.ok else "error"
+    _flash(
+        request,
+        f"Added {svc.public_url}. {result.message}{dns_note}",
+        kind,
+    )
     return RedirectResponse("/services", status_code=303)
 
 
@@ -416,14 +467,26 @@ async def services_create(
 async def services_edit(name: str, request: Request):
     if redir := _require_login(request):
         return redir
+    if name in ("site", "www"):
+        ensure_apex_routes()
     svc = get_service(name)
     if svc is None:
         _flash(request, "Service not found.", "error")
         return RedirectResponse("/services", status_code=303)
+    snap = runtime_mod.fetch_runtime()
+    row = publish_mod.service_view(svc, statusstore.all_statuses(), snap)
     return TEMPLATES.TemplateResponse(
         request,
         "service_form.html",
-        _ctx(request, title=f"Edit {name}", mode="edit", service=svc),
+        _ctx(
+            request,
+            title=f"Edit {name}",
+            mode="edit",
+            service=svc,
+            row=row,
+            runtime_ok=snap.ok,
+            runtime_error=snap.error,
+        ),
     )
 
 
@@ -432,19 +495,47 @@ async def services_update(
     name: str,
     request: Request,
     upstream: Annotated[str, Form()] = "",
+    route_mode: Annotated[str, Form()] = "",
+    site_mode: Annotated[str, Form()] = "",
     new_name: Annotated[str, Form()] = "",
     domain: Annotated[str, Form()] = "",
     subdomain: Annotated[str, Form()] = "",
     route_path: Annotated[str, Form()] = "",
+    strip_prefix: Annotated[str, Form()] = "",
     csrf_token: Annotated[str, Form()] = "",
 ):
     if redir := _require_login(request):
         return redir
     if not _check_csrf(request, csrf_token):
         return _csrf_reject(request, "/services")
+    if name in ("site", "www"):
+        ensure_apex_routes()
     old = get_service(name)
     old_host = old.host if old else ""
+    # Normalize mode: site_mode legacy values → route_mode.
+    mode = (route_mode or site_mode or "").strip().lower()
+    if mode == "custom":
+        mode = KIND_PROXY
+    if mode == "placeholder":
+        mode = KIND_PLACEHOLDER
+    if name == "www":
+        mode = KIND_REDIRECT
+    if name == "site" and not mode:
+        mode = KIND_PLACEHOLDER
+    if mode in (KIND_PROXY, KIND_REDIRECT) and not (upstream or "").strip():
+        _flash(
+            request,
+            "Enter a URL for proxy/redirect mode, or choose the built-in placeholder.",
+            "error",
+        )
+        return RedirectResponse(f"/services/{name}/edit", status_code=303)
+    if mode == KIND_PLACEHOLDER:
+        upstream = ""
     try:
+        # Checkbox: absent from POST when unchecked → explicitly False for apps.
+        strip_arg = None
+        if old is None or old.source != "system":
+            strip_arg = strip_prefix == "on"
         svc = update_service(
             name,
             upstream=upstream,
@@ -452,6 +543,8 @@ async def services_update(
             domain=domain or None,
             subdomain=subdomain or None,
             route_path=route_path,
+            strip_prefix=strip_arg,
+            kind=mode or None,
         )
     except ValueError as exc:
         _flash(request, str(exc), "error")
@@ -467,8 +560,86 @@ async def services_update(
         dns_note = _dns_ensure(svc.host)
         if old_host:
             dns_note += _dns_delete(old_host)
-    _flash(request, f"Updated {svc.public_url}.{dns_note}")
-    return RedirectResponse("/services", status_code=303)
+    result = await asyncio.to_thread(
+        publish_mod.verify_service, svc.name, run_probes=True
+    )
+    kind = "ok" if result.ok else "error"
+    _flash(request, f"Updated {svc.public_url}. {result.message}{dns_note}", kind)
+    return RedirectResponse(f"/services/{svc.name}/edit", status_code=303)
+
+
+@app.post("/services/{name}/verify")
+async def services_verify(
+    name: str,
+    request: Request,
+    csrf_token: Annotated[str, Form()] = "",
+):
+    if redir := _require_login(request):
+        return redir
+    if not _check_csrf(request, csrf_token):
+        return _csrf_reject(request, "/services")
+    result = await asyncio.to_thread(
+        publish_mod.verify_service, name, run_probes=True
+    )
+    kind = "ok" if result.ok else "error"
+    _flash(request, result.message, kind)
+    return RedirectResponse(f"/services/{name}/edit", status_code=303)
+
+
+@app.post("/services/{name}/probe")
+async def services_probe(
+    name: str,
+    request: Request,
+    csrf_token: Annotated[str, Form()] = "",
+):
+    if redir := _require_login(request):
+        return redir
+    if not _check_csrf(request, csrf_token):
+        return _csrf_reject(request, "/services")
+    result = await asyncio.to_thread(
+        publish_mod.verify_service, name, run_probes=True
+    )
+    parts = [result.message]
+    if result.direct:
+        d = result.direct
+        parts.append(
+            f"Direct: ok={d.get('ok')} HTTP={d.get('http_status')} "
+            f"{d.get('duration_ms')}ms {d.get('error') or d.get('detail') or ''}".strip()
+        )
+    if result.via:
+        v = result.via
+        parts.append(
+            f"Via Traefik: ok={v.get('ok')} HTTP={v.get('http_status')} "
+            f"{v.get('duration_ms')}ms {v.get('error') or v.get('detail') or ''}".strip()
+        )
+    # Takeover success is enough for green; probe detail is informational.
+    kind = "ok" if result.ok else "error"
+    _flash(request, " | ".join(parts), kind)
+    return RedirectResponse(f"/services/{name}/edit", status_code=303)
+
+
+@app.get("/diagnose", response_class=HTMLResponse)
+async def diagnose_page(request: Request):
+    if redir := _require_login(request):
+        return redir
+    report = build_diagnose_report()
+    return TEMPLATES.TemplateResponse(
+        request,
+        "diagnose.html",
+        _ctx(request, title="Diagnose", report=report),
+    )
+
+
+@app.get("/diagnose.txt")
+async def diagnose_txt(request: Request):
+    if redir := _require_login(request):
+        return redir
+    report = build_diagnose_report()
+    return Response(
+        content=report,
+        media_type="text/plain; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="gate-diagnose.txt"'},
+    )
 
 
 @app.post("/services/{name}/delete")
@@ -511,8 +682,48 @@ async def settings_get(request: Request):
     return TEMPLATES.TemplateResponse(
         request,
         "settings.html",
-        _ctx(request, title="Settings", totp_setup=totp_setup),
+        _ctx(
+            request,
+            title="Settings",
+            totp_setup=totp_setup,
+            site_placeholder_html=load_site_placeholder_html(),
+        ),
     )
+
+
+@app.post("/settings/site-placeholder")
+async def settings_site_placeholder_post(
+    request: Request,
+    html: Annotated[str, Form()] = "",
+    csrf_token: Annotated[str, Form()] = "",
+):
+    if redir := _require_login(request):
+        return redir
+    if not _check_csrf(request, csrf_token):
+        return _csrf_reject(request, "/settings")
+    try:
+        save_site_placeholder_html(html)
+    except ValueError as exc:
+        _flash(request, str(exc), "error")
+        return RedirectResponse("/settings", status_code=303)
+    logger.info("Site placeholder HTML saved (%s bytes)", len(html.encode("utf-8")))
+    _flash(request, "Apex placeholder page saved. Reload https://your-domain/ to preview.")
+    return RedirectResponse("/settings", status_code=303)
+
+
+@app.post("/settings/site-placeholder/reset")
+async def settings_site_placeholder_reset(
+    request: Request,
+    csrf_token: Annotated[str, Form()] = "",
+):
+    if redir := _require_login(request):
+        return redir
+    if not _check_csrf(request, csrf_token):
+        return _csrf_reject(request, "/settings")
+    reset_site_placeholder_html()
+    logger.info("Site placeholder HTML reset to packaged default")
+    _flash(request, "Apex placeholder restored to the packaged default.")
+    return RedirectResponse("/settings", status_code=303)
 
 
 @app.post("/settings/totp/start")

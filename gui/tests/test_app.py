@@ -174,8 +174,65 @@ class TestServiceCrud:
         content = (APPS_DIR / "gotify-webhook.yml").read_text()
         assert "PathPrefix(`/webhook`)" in content
         assert "Host(`gotify.test.example.com`)" in content
+        assert "stripPrefix" not in content
         page = client.get("/services")
         assert "gotify.test.example.com/webhook" in page.text
+
+    def test_create_strip_prefix_route(self, client):
+        do_setup(client)
+        token = get_csrf(client, "/services/new")
+        client.post(
+            "/services/new",
+            data={
+                "name": "dashboard",
+                "upstream": "http://10.2.0.8:8080",
+                "csrf_token": token,
+            },
+        )
+        token = get_csrf(client, "/services/new")
+        client.post(
+            "/services/new",
+            data={
+                "name": "dashboard-admin",
+                "subdomain": "dashboard",
+                "route_path": "/admin",
+                "strip_prefix": "on",
+                "upstream": "http://10.2.0.8:7200",
+                "csrf_token": token,
+            },
+        )
+        content = (APPS_DIR / "dashboard-admin.yml").read_text()
+        assert "Host(`dashboard.test.example.com`)" in content
+        assert "PathPrefix(`/admin`)" in content
+        assert "stripPrefix:" in content
+        assert "- /admin" in content
+        page = client.get("/services")
+        assert "dashboard.test.example.com/admin" in page.text
+        assert "strip" in page.text
+
+        # Edit form shows the checkbox checked.
+        edit = client.get("/services/dashboard-admin/edit")
+        assert edit.status_code == 200
+        assert 'name="strip_prefix"' in edit.text
+        assert "checked" in edit.text
+
+        # Uncheck strip via edit.
+        token = get_csrf(client, "/services/dashboard-admin/edit")
+        client.post(
+            "/services/dashboard-admin/edit",
+            data={
+                "new_name": "dashboard-admin",
+                "subdomain": "dashboard",
+                "domain": "test.example.com",
+                "route_path": "/admin",
+                "upstream": "http://10.2.0.8:7200",
+                "route_mode": "proxy",
+                "csrf_token": token,
+            },
+        )
+        content = (APPS_DIR / "dashboard-admin.yml").read_text()
+        assert "stripPrefix" not in content
+        assert "PathPrefix(`/admin`)" in content
 
     def test_create_rejects_bad_upstream(self, client):
         do_setup(client)
@@ -190,9 +247,102 @@ class TestServiceCrud:
         do_setup(client)
         token = get_csrf(client, "/services")
         client.post("/services/pve/delete", data={"csrf_token": token})
-        from gui.app.paths import PVE_YML
+        from gui.app.paths import GATE_YML, PVE_YML
 
         assert PVE_YML.exists()
+        client.post("/services/gate/delete", data={"csrf_token": token})
+        assert GATE_YML.exists()
+        page = client.get("/services")
+        assert "system (fixed)" in page.text
+        edit = client.get("/services/gate/edit")
+        assert "name and public host are fixed" in edit.text
+        assert 'name="subdomain"' not in edit.text
+
+
+class TestStatusAndDiagnose:
+    def test_services_list_shows_status_pills(self, client):
+        do_setup(client)
+        token = get_csrf(client, "/services/new")
+        client.post(
+            "/services/new",
+            data={"name": "statusy", "upstream": "http://10.0.0.5:80", "csrf_token": token},
+        )
+        page = client.get("/services")
+        assert "Saved" in page.text
+        assert "Active" in page.text
+        assert "Checked" in page.text
+
+    def test_edit_shows_configured_vs_active(self, client):
+        do_setup(client)
+        token = get_csrf(client, "/services/new")
+        client.post(
+            "/services/new",
+            data={"name": "cmp", "upstream": "http://10.0.0.5:80", "csrf_token": token},
+        )
+        page = client.get("/services/cmp/edit")
+        assert "Konfiguriertes Ziel" in page.text
+        assert "http://10.0.0.5:80" in page.text
+        assert "Speichern und prüfen" in page.text or "Save" in page.text
+
+    def test_site_placeholder_save_without_upstream(self, client):
+        from gui.app.paths import SITE_PLACEHOLDER_UPSTREAM, SITE_YML, WWW_YML
+
+        do_setup(client)
+        page = client.get("/services")
+        assert "site" in page.text
+        assert "www" in page.text
+        assert "test.example.com" in page.text
+        assert "redirect" in page.text.lower() or "www" in page.text
+
+        edit = client.get("/services/site/edit")
+        assert edit.status_code == 200
+        assert 'name="route_mode"' in edit.text
+        assert "Built-in HTML placeholder" in edit.text
+
+        token = get_csrf(client, "/services/site/edit")
+        resp = client.post(
+            "/services/site/edit",
+            data={
+                "route_mode": "placeholder",
+                "upstream": "",
+                "new_name": "site",
+                "csrf_token": token,
+            },
+            follow_redirects=False,
+        )
+        assert resp.status_code == 303
+        text = SITE_YML.read_text()
+        assert SITE_PLACEHOLDER_UPSTREAM in text
+        assert "Host(`test.example.com`)" in text
+
+        www_edit = client.get("/services/www/edit")
+        assert www_edit.status_code == 200
+        assert 'name="route_mode"' in www_edit.text
+        assert "Redirect to URL" in www_edit.text
+        token = get_csrf(client, "/services/www/edit")
+        resp = client.post(
+            "/services/www/edit",
+            data={
+                "route_mode": "redirect",
+                "upstream": "https://test.example.com/",
+                "new_name": "www",
+                "csrf_token": token,
+            },
+            follow_redirects=False,
+        )
+        assert resp.status_code == 303
+        assert "www-redirect" in WWW_YML.read_text()
+        assert "test.example.com" in WWW_YML.read_text()
+
+    def test_diagnose_page_and_download(self, client):
+        do_setup(client)
+        page = client.get("/diagnose")
+        assert page.status_code == 200
+        assert "Diagnose" in page.text
+        dl = client.get("/diagnose.txt")
+        assert dl.status_code == 200
+        assert "text/plain" in dl.headers.get("content-type", "")
+        assert "Gate diagnose report" in dl.text
 
 
 class TestSettingsPage:
@@ -223,3 +373,47 @@ class TestSettingsPage:
             },
         )
         assert load_settings().domain == "new.example.org"
+
+    def test_site_placeholder_edit_and_reset(self, client):
+        do_setup(client)
+        page = client.get("/settings")
+        assert page.status_code == 200
+        assert "Apex placeholder page" in page.text
+        assert "rcserver" in page.text or "<!DOCTYPE html>" in page.text
+
+        token = get_csrf(client, "/settings")
+        custom = (
+            "<!DOCTYPE html><html><head><title>hi</title></head>"
+            "<body><h1>{{HOST}}</h1><p>custom rcserver mark</p></body></html>"
+        )
+        resp = client.post(
+            "/settings/site-placeholder",
+            data={"html": custom, "csrf_token": token},
+            follow_redirects=False,
+        )
+        assert resp.status_code == 303
+        from gui.app.paths import SITE_PLACEHOLDER_HTML
+        from gui.app.store import load_site_placeholder_html
+
+        assert SITE_PLACEHOLDER_HTML.exists()
+        assert "custom rcserver mark" in load_site_placeholder_html()
+
+        token = get_csrf(client, "/settings")
+        bad = client.post(
+            "/settings/site-placeholder",
+            data={"html": "not html at all", "csrf_token": token},
+            follow_redirects=True,
+        )
+        assert bad.status_code == 200
+        assert "full HTML document" in bad.text
+        assert "custom rcserver mark" in load_site_placeholder_html()
+
+        token = get_csrf(client, "/settings")
+        client.post(
+            "/settings/site-placeholder/reset",
+            data={"csrf_token": token},
+            follow_redirects=False,
+        )
+        restored = load_site_placeholder_html()
+        assert "rcserver" in restored
+        assert "custom rcserver mark" not in restored
